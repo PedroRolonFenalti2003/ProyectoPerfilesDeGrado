@@ -523,8 +523,6 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
   const [newPasswordConfirmation, setNewPasswordConfirmation] = useState('')
   const [passwordResetToken, setPasswordResetToken] = useState('')
   const [careerId, setCareerId] = useState('')
-  const [teacherCode, setTeacherCode] = useState('')
-  const [teacherSpecialty, setTeacherSpecialty] = useState('')
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState('')
   const [careers, setCareers] = useState<RegistrationCareer[]>([])
   const [showPassword, setShowPassword] = useState(false)
@@ -534,7 +532,6 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const isStudentRegistration = /^[^\s@]+@est\.univalle\.edu$/i.test(registerEmail.trim())
-  const isTeacherRegistration = /^[^\s@]+@univalle\.edu$/i.test(registerEmail.trim()) && !isStudentRegistration
 
   useEffect(() => {
     const resetToken = new URLSearchParams(window.location.search).get('resetToken')
@@ -616,8 +613,6 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
     setRegisterPassword('')
     setRegisterConfirmPassword('')
     setCareerId('')
-    setTeacherCode('')
-    setTeacherSpecialty('')
   }
 
   async function handleRegister(event: FormEvent<HTMLFormElement>) {
@@ -633,12 +628,8 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
       setMessage('Usa @est.univalle.edu para estudiantes o @univalle.edu para docentes.')
       return
     }
-    if ((isStudent || isTeacher) && !careerId) {
-      setMessage(isStudent ? 'Selecciona tu carrera para crear tu perfil de estudiante.' : 'Selecciona tu carrera para crear tu perfil docente.')
-      return
-    }
-    if (isTeacher && teacherCode.trim().length < 4) {
-      setMessage('Ingresa tu código docente con al menos 4 caracteres.')
+    if (isStudent && !careerId) {
+      setMessage('Selecciona tu carrera para crear tu perfil de estudiante.')
       return
     }
     if (registerPassword.length < 8) {
@@ -662,9 +653,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
           email,
           password: registerPassword,
           confirmPassword: registerConfirmPassword,
-          careerId: isStudent || isTeacher ? careerId : undefined,
-          teacherCode: isTeacher ? teacherCode.trim() : undefined,
-          specialty: isTeacher ? teacherSpecialty.trim() : undefined,
+          careerId: isStudent ? careerId : undefined,
         }),
       })
       resetRegistration()
@@ -836,9 +825,8 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
               <div className="input-shell"><Icon name="user" /><input autoComplete="family-name" disabled={isSubmitting} id="last-name" onChange={(event) => setLastName(event.target.value)} placeholder="Tus apellidos" type="text" value={lastName} /></div>
               <label className="field-label" htmlFor="register-email">Correo institucional</label>
               <div className="input-shell"><Icon name="user" /><input autoComplete="username" disabled={isSubmitting} id="register-email" onChange={(event) => setRegisterEmail(event.target.value)} placeholder="nombre@est.univalle.edu o nombre@univalle.edu" type="email" value={registerEmail} /></div>
-              <p className="registration-note">Estudiantes: <b>@est.univalle.edu</b>. Docentes: <b>@univalle.edu</b>. Cada persona registra los datos de su propio perfil; Administración asigna los roles necesarios.</p>
-              {(isStudentRegistration || isTeacherRegistration) && <><label className="field-label" htmlFor="register-career">Carrera</label><div className={careerId ? 'career-select is-selected' : 'career-select'}><span aria-hidden="true" className="career-select-badge">{careerId ? careers.find((career) => career.id === careerId)?.code ?? 'OK' : 'UV'}</span><select disabled={isSubmitting} id="register-career" onChange={(event) => setCareerId(event.target.value)} value={careerId}><option value="">Selecciona tu carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.code} · {career.name}</option>)}</select><Icon name="chevron" /></div></>}
-              {isTeacherRegistration && <><label className="field-label" htmlFor="register-teacher-code">Código docente</label><div className="input-shell"><Icon name="user" /><input disabled={isSubmitting} id="register-teacher-code" minLength={4} onChange={(event) => setTeacherCode(event.target.value)} placeholder="Tu código docente" required value={teacherCode} /></div><label className="field-label" htmlFor="register-teacher-specialty">Especialidad</label><div className="input-shell"><Icon name="clipboard" /><input disabled={isSubmitting} id="register-teacher-specialty" onChange={(event) => setTeacherSpecialty(event.target.value)} placeholder="Ej.: Ingeniería de software" value={teacherSpecialty} /></div></>}
+              <p className="registration-note">Estudiantes: <b>@est.univalle.edu</b>. Docentes: <b>@univalle.edu</b> (Administración asignará tus roles).</p>
+              {isStudentRegistration && <><label className="field-label" htmlFor="register-career">Carrera</label><div className={careerId ? 'career-select is-selected' : 'career-select'}><span aria-hidden="true" className="career-select-badge">{careerId ? careers.find((career) => career.id === careerId)?.code ?? 'OK' : 'UV'}</span><select disabled={isSubmitting} id="register-career" onChange={(event) => setCareerId(event.target.value)} value={careerId}><option value="">Selecciona tu carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.code} · {career.name}</option>)}</select><Icon name="chevron" /></div></>}
               <label className="field-label" htmlFor="register-password">Contraseña</label>
               <div className="input-shell"><Icon name="lock" /><input autoComplete="new-password" disabled={isSubmitting} id="register-password" onChange={(event) => setRegisterPassword(event.target.value)} placeholder="Mínimo 8 caracteres" type={showRegisterPassword ? 'text' : 'password'} value={registerPassword} /><button aria-label={showRegisterPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} className="icon-button" onClick={() => setShowRegisterPassword((visible) => !visible)} type="button"><Icon name={showRegisterPassword ? 'eyeOff' : 'eye'} /></button></div>
               <label className="field-label" htmlFor="register-confirm-password">Confirmar contraseña</label>
@@ -1392,7 +1380,7 @@ function DocumentsView({ data, onLogout, onProject, onHome, sessionActions, navi
   )
 }
 
-function TutorPortal({ data, notifications, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: TutorDashboard; notifications: AppNotification[]; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
+function TutorPortal({ data, notifications, unreadCount, onNotificationClick, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: TutorDashboard; notifications: AppNotification[]; unreadCount: number; onNotificationClick: (notification: AppNotification) => Promise<void>; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
   const [view, setView] = useState<'home' | 'invitations' | 'projects' | 'reviewed' | 'defenses' | 'notifications'>('home')
   const [defenseType, setDefenseType] = useState<'PRIVATE' | 'PUBLIC'>('PRIVATE')
   const [decliningId, setDecliningId] = useState('')
@@ -1542,7 +1530,7 @@ function TutorPortal({ data, notifications, onLogout, onRefresh, sessionActions,
       <header className="student-header tutor-header"><div className="mobile-student-brand"><BrandLogo /><strong>UNIVALLE</strong></div>{sessionActions}</header>
       <div className="student-main tutor-main">
         <div className="breadcrumb">Portal del tutor <span>/</span> {heading}</div>
-        <div className="student-title-row tutor-title"><div><p className="eyebrow">Acompañamiento académico</p><h1>{heading}</h1><p>{copy}</p></div>{view !== 'notifications' && <button className="notification-summary" onClick={() => setView('notifications')} type="button"><Icon name="bell" /><span><small>Notificaciones sin leer</small><strong>{data.unreadCount}</strong></span></button>}</div>
+        <div className="student-title-row tutor-title"><div><p className="eyebrow">Acompañamiento académico</p><h1>{heading}</h1><p>{copy}</p></div>{view !== 'notifications' && <button className="notification-summary" onClick={() => setView('notifications')} type="button"><Icon name="bell" /><span><small>Notificaciones sin leer</small><strong>{unreadCount}</strong></span></button>}</div>
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
         {selectedEvaluation?.canReviewProfile && <p className="eyebrow">REVISION DEL PERFIL COMO TUTOR</p>}
 
@@ -1558,7 +1546,7 @@ function TutorPortal({ data, notifications, onLogout, onRefresh, sessionActions,
         </section>}
 
         {!selectedEvaluation && view === 'home' && <>
-          <section className="tutor-stats"><div><small>Invitaciones pendientes</small><strong>{data.invitations.length}</strong><span>Requieren tu respuesta.</span></div><div><small>Proyectos asignados</small><strong>{data.projects.length}</strong><span>Tutorías confirmadas.</span></div><div><small>Notificaciones</small><strong>{data.unreadCount}</strong><span>Actualizaciones sin leer.</span></div></section>
+          <section className="tutor-stats"><div><small>Invitaciones pendientes</small><strong>{data.invitations.length}</strong><span>Requieren tu respuesta.</span></div><div><small>Proyectos asignados</small><strong>{data.projects.length}</strong><span>Tutorías confirmadas.</span></div><div><small>Notificaciones</small><strong>{unreadCount}</strong><span>Actualizaciones sin leer.</span></div></section>
           {data.invitations.length > 0 ? <section className="tutor-section"><div className="tutor-section-heading"><div><h2>Invitaciones pendientes</h2><p>Confirma si puedes acompañar cada propuesta.</p></div><button className="text-button" onClick={() => setView('invitations')} type="button">Ver todas</button></div><div className="tutor-cards">{data.invitations.slice(0, 2).map(invitationCard)}</div></section> : <section className="tutor-empty"><Icon name="check" /><strong>No tienes invitaciones pendientes.</strong><span>Las nuevas solicitudes aparecerán aquí y en la campanita.</span></section>}
           {data.projects.length > 0 && <section className="tutor-section"><div className="tutor-section-heading"><div><h2>Proyectos que acompañas</h2><p>Consulta rápidamente el avance de tus tutorías confirmadas.</p></div><button className="text-button" onClick={() => setView('projects')} type="button">Ver todos</button></div><div className="tutor-cards">{data.projects.slice(0, 2).map(projectCard)}</div></section>}
         </>}
@@ -1567,13 +1555,13 @@ function TutorPortal({ data, notifications, onLogout, onRefresh, sessionActions,
         {view === 'projects' && (data.projects.length > 0 ? <div className="tutor-cards">{data.projects.map(projectCard)}</div> : <section className="tutor-empty"><Icon name="clipboard" /><strong>Aún no tienes proyectos confirmados.</strong><span>Cuando aceptes una tutoría, el proyecto aparecerá aquí.</span></section>)}
         {view === 'reviewed' && (reviewedProjects.length > 0 ? <div className="tutor-cards">{reviewedProjects.map(projectCard)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>Aún no hay proyectos revisados.</strong><span>Los proyectos aparecerán aquí cuando tutor o revisores emitan un dictamen.</span></section>)}
         {view === 'defenses' && <><div className="defense-tabs"><button className={defenseType === 'PRIVATE' ? 'is-active' : ''} onClick={() => setDefenseType('PRIVATE')} type="button">Defensa privada</button><button className={defenseType === 'PUBLIC' ? 'is-active' : ''} onClick={() => setDefenseType('PUBLIC')} type="button">Defensa pública</button></div>{defenseProjects.length > 0 ? <div className="tutor-cards">{defenseProjects.map(projectCard)}</div> : <section className="tutor-empty"><Icon name="file" /><strong>No tienes documentos para esta defensa.</strong><span>Las entregas del estudiante aparecerán aquí para su revisión.</span></section>}</>}
-        {view === 'notifications' && <section className="notification-list">{notifications.length === 0 ? <div className="tutor-empty"><Icon name="bell" /><strong>No tienes notificaciones.</strong><span>Las solicitudes y avisos del proceso aparecerán aquí.</span></div> : notifications.map((notification) => <article className={`${notification.readAt ? 'notification-item' : 'notification-item is-unread'} role-${notification.role.toLowerCase()}`} key={notification.id}><div className="notification-icon"><Icon name="bell" /></div><div><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><p>{notification.message}</p><small>{formatDate(notification.createdAt)}</small></div>{!notification.readAt && <button className="text-button" onClick={() => void markRead(notification.id)} type="button">Marcar como leída</button>}</article>)}</section>}
+        {view === 'notifications' && <section className="notification-list">{notifications.length === 0 ? <div className="tutor-empty"><Icon name="bell" /><strong>No tienes notificaciones.</strong><span>Las solicitudes y avisos del proceso aparecerán aquí.</span></div> : notifications.map((notification) => <article className={`${notification.readAt ? 'notification-item' : 'notification-item is-unread'} role-${notification.role.toLowerCase()}`} key={notification.id}><div className="notification-icon"><Icon name="bell" /></div><div><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><p>{notification.message}</p><small>{formatDate(notification.createdAt)}</small></div><div className="notification-actions"><button className="text-button" onClick={() => void onNotificationClick(notification)} type="button">Abrir</button>{!notification.readAt && <button className="text-button" onClick={() => void markRead(notification.id)} type="button">Marcar como leída</button>}</div></article>)}</section>}
       </div>
     </section>
   </main>
 }
 
-function ReviewerPortal({ data, notifications, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: ReviewerDashboard; notifications: AppNotification[]; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
+function ReviewerPortal({ data, notifications, unreadCount, onNotificationClick, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: ReviewerDashboard; notifications: AppNotification[]; unreadCount: number; onNotificationClick: (notification: AppNotification) => Promise<void>; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
   const [view, setView] = useState<'home' | 'pending' | 'completed' | 'defenses' | 'notifications'>('home')
   const [defenseType, setDefenseType] = useState<'PRIVATE' | 'PUBLIC'>('PRIVATE')
   const [selectedReview, setSelectedReview] = useState<ReviewerReview | null>(null)
@@ -1734,6 +1722,8 @@ function ReviewerPortal({ data, notifications, onLogout, onRefresh, sessionActio
         ? 'Cada perfil pendiente requiere tu dictamen.'
       : view === 'completed'
         ? 'Consulta el estado de los proyectos que revisaste y los dictámenes pendientes de tus compañeros.'
+        : view === 'defenses'
+          ? 'Consulta y programa las defensas privadas y públicas de los proyectos que revisas.'
           : 'Mantente al tanto de las asignaciones y cambios de tus revisiones.'
 
   return <main className="student-page reviewer-page">
@@ -1755,7 +1745,7 @@ function ReviewerPortal({ data, notifications, onLogout, onRefresh, sessionActio
       <header className="student-header tutor-header"><div className="mobile-student-brand"><BrandLogo /><strong>UNIVALLE</strong></div>{sessionActions}</header>
       <div className="student-main reviewer-main">
         <div className="breadcrumb">Portal del revisor <span>/</span> {heading}</div>
-        <div className="student-title-row tutor-title"><div><p className="eyebrow">Evaluación académica</p><h1>{heading}</h1><p>{copy}</p></div>{!selectedReview && view !== 'notifications' && <button className="notification-summary" onClick={() => setView('notifications')} type="button"><Icon name="bell" /><span><small>Notificaciones sin leer</small><strong>{data.unreadCount}</strong></span></button>}</div>
+        <div className="student-title-row tutor-title"><div><p className="eyebrow">Evaluación académica</p><h1>{heading}</h1><p>{copy}</p></div>{!selectedReview && view !== 'notifications' && <button className="notification-summary" onClick={() => setView('notifications')} type="button"><Icon name="bell" /><span><small>Notificaciones sin leer</small><strong>{unreadCount}</strong></span></button>}</div>
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
 
         {selectedReview && <section className="reviewer-workspace">
@@ -1775,7 +1765,7 @@ function ReviewerPortal({ data, notifications, onLogout, onRefresh, sessionActio
         {!selectedReview && view === 'pending' && (data.pendingReviews.length > 0 ? <div className="tutor-cards">{data.pendingReviews.map((review) => reviewCard(review))}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No tienes revisiones pendientes.</strong><span>Las nuevas asignaciones aparecerán automáticamente en esta sección.</span></section>)}
         {!selectedReview && view === 'completed' && (data.completedReviews.length > 0 ? <div className="tutor-cards">{data.completedReviews.map((review) => reviewCard(review, false))}</div> : <section className="tutor-empty"><Icon name="clipboard" /><strong>Aún no emitiste dictámenes.</strong><span>Cuando finalices una revisión aparecerá en este historial.</span></section>)}
         {!selectedReview && view === 'defenses' && <><div className="defense-tabs"><button className={defenseType === 'PRIVATE' ? 'is-active' : ''} onClick={() => setDefenseType('PRIVATE')} type="button">Defensa privada</button><button className={defenseType === 'PUBLIC' ? 'is-active' : ''} onClick={() => setDefenseType('PUBLIC')} type="button">Defensa pública</button></div>{scheduleOnlyProjects.length > 0 && <div className="tutor-cards">{scheduleOnlyProjects.map(defenseProjectCard)}</div>}{defenseReviews.length > 0 ? <div className="tutor-cards">{defenseReviews.map((review) => reviewCard(review, review.canSubmit))}</div> : scheduleOnlyProjects.length === 0 && <section className="tutor-empty"><Icon name="file" /><strong>No tienes proyectos en esta defensa.</strong><span>La programación y los documentos aparecerán aquí.</span></section>}</>}
-        {!selectedReview && view === 'notifications' && <section className="notification-list">{notifications.length === 0 ? <div className="tutor-empty"><Icon name="bell" /><strong>No tienes notificaciones.</strong><span>Las asignaciones y cambios del proceso aparecerán aquí.</span></div> : notifications.map((notification) => <article className={`${notification.readAt ? 'notification-item' : 'notification-item is-unread'} role-${notification.role.toLowerCase()}`} key={notification.id}><div className="notification-icon"><Icon name="bell" /></div><div><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><p>{notification.message}</p><small>{formatDate(notification.createdAt)}</small></div>{!notification.readAt && <button className="text-button" onClick={() => void markRead(notification.id)} type="button">Marcar como leída</button>}</article>)}</section>}
+        {!selectedReview && view === 'notifications' && <section className="notification-list">{notifications.length === 0 ? <div className="tutor-empty"><Icon name="bell" /><strong>No tienes notificaciones.</strong><span>Las asignaciones y cambios del proceso aparecerán aquí.</span></div> : notifications.map((notification) => <article className={`${notification.readAt ? 'notification-item' : 'notification-item is-unread'} role-${notification.role.toLowerCase()}`} key={notification.id}><div className="notification-icon"><Icon name="bell" /></div><div><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><p>{notification.message}</p><small>{formatDate(notification.createdAt)}</small></div><div className="notification-actions"><button className="text-button" onClick={() => void onNotificationClick(notification)} type="button">Abrir</button>{!notification.readAt && <button className="text-button" onClick={() => void markRead(notification.id)} type="button">Marcar como leída</button>}</div></article>)}</section>}
       </div>
     </section>
   </main>
@@ -2048,9 +2038,7 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
   })
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const needsCareer = form.roles.some((role) => ['ESTUDIANTE', 'TUTOR', 'REVISOR'].includes(role))
   const needsStudent = form.roles.includes('ESTUDIANTE')
-  const needsTeacher = form.roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
 
   function toggleRole(role: RoleCode) {
     setForm((current) => {
@@ -2065,6 +2053,13 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setMessage('')
+    const email = form.email.trim().toLowerCase()
+    if (!user || email !== user.email.toLowerCase() || form.roles.some((role) => !user.roles.includes(role))) {
+      const isStudentEmail = /^[^\s@]+@est\.univalle\.edu$/i.test(email)
+      const isStaffEmail = /^[^\s@]+@univalle\.edu$/i.test(email)
+      if (needsStudent && !isStudentEmail) { setMessage('El correo de un estudiante debe terminar en @est.univalle.edu.'); return }
+      if (!needsStudent && !isStaffEmail) { setMessage('El correo de Tutor, Revisor o Administrador debe terminar en @univalle.edu.'); return }
+    }
     setIsSubmitting(true)
     try {
       await onSave(form)
@@ -2081,15 +2076,14 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
     <div className="admin-user-form-grid">
       <label className="form-field"><span>Nombres <b>*</b></span><input disabled={isSubmitting} minLength={2} onChange={(event) => setForm((current) => ({ ...current, firstName: event.target.value }))} required value={form.firstName} /></label>
       <label className="form-field"><span>Apellidos <b>*</b></span><input disabled={isSubmitting} minLength={2} onChange={(event) => setForm((current) => ({ ...current, lastName: event.target.value }))} required value={form.lastName} /></label>
-      <label className="form-field"><span>Correo institucional <b>*</b></span><input disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} required type="email" value={form.email} /></label>
+      <label className="form-field"><span>Correo institucional <b>*</b></span><input disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} placeholder="nombre@univalle.edu (personal) o nombre@est.univalle.edu (estudiante)" required type="email" value={form.email} /></label>
       <label className="form-field"><span>Teléfono</span><input disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} value={form.phone} /></label>
       <label className="form-field"><span>{user ? 'Nueva contraseña' : 'Contraseña'} {!user && <b>*</b>}</span><input autoComplete="new-password" disabled={isSubmitting} minLength={user ? undefined : 8} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} placeholder={user ? 'Déjala vacía para conservarla' : 'Mínimo 8 caracteres'} required={!user} type="password" value={form.password} /></label>
       <label className="form-field admin-toggle-field"><span>Estado</span><span className="admin-switch"><input checked={form.active} disabled={isSubmitting || user?.id === undefined} onChange={(event) => setForm((current) => ({ ...current, active: event.target.checked }))} type="checkbox" />{form.active ? 'Activo' : 'Inactivo'}</span></label>
     </div>
     <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div>{roles.map((role) => <label className={`admin-role-check role-${role.code.toLowerCase()}`} key={role.code}><input checked={form.roles.includes(role.code)} disabled={isSubmitting} onChange={() => toggleRole(role.code)} type="checkbox" /><span>{role.name}</span></label>)}</div><small>Estudiante puede combinarse con Administrador. Tutor, Revisor y Administrador pueden combinarse entre sí.</small></fieldset>
-    {needsCareer && <label className="form-field"><span>Carrera <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, careerId: event.target.value }))} required value={form.careerId}><option value="">Selecciona una carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></label>}
+    {needsStudent && <label className="form-field"><span>Carrera <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, careerId: event.target.value }))} required value={form.careerId}><option value="">Selecciona una carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></label>}
     {needsStudent && <label className="form-field"><span>Matrícula / registro universitario <b>*</b></span><input disabled={isSubmitting} minLength={4} onChange={(event) => setForm((current) => ({ ...current, registration: event.target.value }))} required value={form.registration} /></label>}
-    {needsTeacher && <div className="admin-user-form-grid"><label className="form-field"><span>Código docente <b>*</b></span><input disabled={isSubmitting} minLength={4} onChange={(event) => setForm((current) => ({ ...current, teacherCode: event.target.value }))} required value={form.teacherCode} /></label><label className="form-field"><span>Especialidad</span><input disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, specialty: event.target.value }))} value={form.specialty} /></label></div>}
     {message && <p className="student-message is-visible tutor-message">{message}</p>}
     <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={onCancel} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting || form.roles.length === 0} type="submit">{isSubmitting ? 'Guardando…' : user ? 'Guardar cambios' : 'Crear usuario'}</button></div>
   </form>
@@ -2199,6 +2193,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
   const [selectedProjectId, setSelectedProjectId] = useState('')
   const [usersData, setUsersData] = useState<AdminUsersResponse | null>(null)
   const [isLoadingUsers, setIsLoadingUsers] = useState(false)
+  const [usersLoadError, setUsersLoadError] = useState('')
   const [userSearch, setUserSearch] = useState('')
   const [userRole, setUserRole] = useState<RoleCode | ''>('')
   const [userStatus, setUserStatus] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL')
@@ -2228,19 +2223,26 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
       setSelectedProjectId(navigationTarget.projectId)
       setView('projects')
     } else if (navigationTarget.destination === '/admin/nuevos-docentes') {
+      setSelectedProjectId('')
       setView('new-teachers')
-    } else if (navigationTarget.destination === '/admin/revisiones-por-iniciar' || navigationTarget.destination === '/admin/nuevos-proyectos') setView('review-starts')
-    else setView('home')
+    } else if (navigationTarget.destination === '/admin/revisiones-por-iniciar' || navigationTarget.destination === '/admin/nuevos-proyectos') {
+      setSelectedProjectId('')
+      setView('review-starts')
+    } else {
+      setSelectedProjectId('')
+      setView('home')
+    }
     onNavigationHandled()
   }, [navigationTarget, onNavigationHandled])
 
   async function loadUsers() {
     setIsLoadingUsers(true)
+    setUsersLoadError('')
     try {
       const payload = await api<AdminUsersResponse>('/api/admin/users')
       setUsersData(payload)
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'No fue posible cargar los usuarios.')
+      setUsersLoadError(error instanceof Error ? error.message : 'No fue posible cargar los usuarios.')
     } finally {
       setIsLoadingUsers(false)
     }
@@ -2303,8 +2305,10 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
   }
 
   useEffect(() => {
-    if ((view === 'users' || view === 'new-teachers') && !usersData && !isLoadingUsers) void loadUsers()
-  }, [view, usersData, isLoadingUsers])
+    if ((view === 'users' || view === 'new-teachers') && !usersData && !isLoadingUsers && !usersLoadError) void loadUsers()
+  }, [view, usersData, isLoadingUsers, usersLoadError])
+
+  useEffect(() => { setUsersLoadError('') }, [view])
 
   if (selectedProjectId) return <AdminProjectWorkspace onBack={() => setSelectedProjectId('')} onLogout={onLogout} onRefresh={onRefresh} projectId={selectedProjectId} sessionActions={sessionActions} user={data.user} />
 
@@ -2364,7 +2368,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
 
         {view === 'home' && <>
           <section className="admin-intro"><Icon name="clipboard" /><div><h2>Seguimiento centralizado</h2><p>Esta vista se alimenta directamente de los proyectos, asignaciones, rondas y revisiones registradas en PostgreSQL.</p></div></section>
-          <section className="tutor-section admin-section"><div className="tutor-section-heading"><div><h2>Nuevos docentes</h2><p>Correos confirmados que requieren rol de Tutor, Revisor o ambos.</p></div><button className="text-button" onClick={() => setView('new-teachers')} type="button">Ver docentes</button></div>{data.newTeachers.length > 0 ? <div className="admin-pending-teacher-list">{data.newTeachers.slice(0, 4).map((teacher) => <article className="admin-pending-teacher" key={teacher.id}><div><span className="admin-status status-observado">Roles pendientes</span><h3>{teacher.fullName}</h3><p>{teacher.email}</p></div><button className="secondary-button" onClick={() => { setMessage(''); setAssigningTeacher(teacher) }} type="button">Asignar roles</button></article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay docentes pendientes.</strong><span>Los docentes confirmados aparecerán aquí hasta recibir sus roles.</span></section>}</section>
+          <section className="tutor-section admin-section"><div className="tutor-section-heading"><div><h2>Nuevos docentes</h2><p>Correos confirmados que requieren rol de Tutor, Revisor o ambos.</p></div><button className="text-button" onClick={() => setView('new-teachers')} type="button">Ver docentes</button></div>{data.newTeachers.length > 0 ? <div className="admin-pending-teacher-list">{data.newTeachers.slice(0, 4).map((teacher) => <article className="admin-pending-teacher" key={teacher.id}><div><span className="admin-status status-observado">Roles pendientes</span><h3>{teacher.fullName}</h3><p>{teacher.email}</p></div><button className="secondary-button" onClick={() => { setMessage(''); setView('new-teachers'); setAssigningTeacher(teacher) }} type="button">Asignar roles</button></article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay docentes pendientes.</strong><span>Los docentes confirmados aparecerán aquí hasta recibir sus roles.</span></section>}</section>
           <section className="tutor-section admin-section"><div className="tutor-section-heading"><div><h2>Revisiones por iniciar</h2><p>Completa el equipo evaluador y habilita la primera revisión del perfil.</p></div><button className="text-button" onClick={() => setView('review-starts')} type="button">Ver pendientes</button></div>{data.pendingReviewStarts.length > 0 ? <div className="admin-project-list">{data.pendingReviewStarts.slice(0, 4).map(projectCard)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay primeras rondas pendientes.</strong><span>Todos los proyectos activos ya iniciaron su proceso de revisión.</span></section>}</section>
           <section className="tutor-section admin-section"><div className="tutor-section-heading"><div><h2>Proyectos recientes</h2><p>Prioriza los casos con tutoría pendiente o dictámenes sin emitir.</p></div><button className="text-button" onClick={() => setView('projects')} type="button">Ver todos</button></div>{data.projects.length > 0 ? <div className="admin-project-list">{data.projects.slice(0, 4).map(projectCard)}</div> : <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos registrados.</strong><span>Los registros del Formulario 1 aparecerán aquí.</span></section>}</section>
         </>}
@@ -2374,6 +2378,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
         {view === 'defenses-private' && <AdminDefensesPanel key="private" kind="PRIVATE" onRefresh={onRefresh} />}
         {view === 'defenses-public' && <AdminDefensesPanel key="public" kind="PUBLIC" onRefresh={onRefresh} />}
 
+        {usersLoadError && (view === 'users' || view === 'new-teachers') && <section className="tutor-empty" role="alert"><Icon name="bell" /><strong>{usersLoadError}</strong><button className="secondary-button" onClick={() => void loadUsers()} type="button">Reintentar</button></section>}
         {view === 'new-teachers' && <>
           {assigningTeacher && <PendingTeacherRoleForm onCancel={() => setAssigningTeacher(null)} onSave={(payload) => assignTeacherRoles(assigningTeacher, payload)} teacher={assigningTeacher} />}
           {data.newTeachers.length > 0 ? <div className="admin-pending-teacher-list">{data.newTeachers.map((teacher) => <article className="admin-pending-teacher" key={teacher.id}><div><span className="admin-status status-observado">Roles pendientes</span><h2>{teacher.fullName}</h2><p>{teacher.email}</p><small>Correo confirmado: {formatDate(teacher.confirmedAt)}</small></div><button className="primary-button" onClick={() => { setMessage(''); setAssigningTeacher(teacher) }} type="button">Asignar roles</button></article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay docentes pendientes de roles.</strong><span>Los nuevos docentes aparecerán aquí después de confirmar su correo institucional.</span></section>}
@@ -2390,7 +2395,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
           {editingUser !== undefined && <AdminUserForm careers={usersData?.careers ?? []} key={editingUser?.id ?? 'new'} onCancel={() => setEditingUser(undefined)} onSave={saveUser} roles={usersData?.roles ?? []} user={editingUser} />}
           <section className="admin-filters admin-user-filters" aria-label="Filtros de usuarios"><label><span>Buscar persona</span><input onChange={(event) => setUserSearch(event.target.value)} placeholder="Nombre, correo, matrícula o código docente" type="search" value={userSearch} /></label><label><span>Rol</span><select onChange={(event) => setUserRole(event.target.value as RoleCode | '')} value={userRole}><option value="">Todos los roles</option>{(usersData?.roles ?? []).map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}</select></label><label><span>Estado</span><select onChange={(event) => setUserStatus(event.target.value as 'ALL' | 'ACTIVE' | 'INACTIVE')} value={userStatus}><option value="ALL">Todos</option><option value="ACTIVE">Activos</option><option value="INACTIVE">Inactivos</option></select></label></section>
           <div className="admin-list-heading"><span>{isLoadingUsers ? 'Cargando usuarios…' : `${visibleUsers.length} usuario${visibleUsers.length === 1 ? '' : 's'} encontrado${visibleUsers.length === 1 ? '' : 's'}`}</span>{(userSearch || userRole || userStatus !== 'ALL') && <button className="text-button" onClick={() => { setUserSearch(''); setUserRole(''); setUserStatus('ALL') }} type="button">Limpiar filtros</button>}</div>
-          {!isLoadingUsers && visibleUsers.length > 0 && <div className="admin-user-list">{visibleUsers.map((user) => <article className={user.active ? 'admin-user-card' : 'admin-user-card is-inactive'} key={user.id}><div className="admin-user-card-top"><div><span className={user.active ? 'admin-status status-registrado' : 'admin-status status-anulado'}>{user.active ? 'Activo' : 'Inactivo'}</span><h2>{user.fullName}</h2><p>{user.email}{user.phone ? ` · ${user.phone}` : ''}</p></div><div className="admin-user-actions"><button className="secondary-button" onClick={() => { setMessage(''); setEditingUser(user) }} type="button">Editar</button><button className={user.active ? 'danger-button' : 'primary-button'} disabled={user.id === data.user.id} onClick={() => void changeUserStatus(user, !user.active)} type="button">{user.active ? 'Desactivar' : 'Reactivar'}</button></div></div><div className="admin-role-badges">{user.roles.length > 0 ? user.roles.map((role) => <span className={`notification-role-badge role-${role.toLowerCase()}`} key={role}>{roleLabel(role)}</span>) : <span className="admin-empty-badge">Sin roles activos</span>}</div><div className="admin-user-details"><div><small>Carrera</small><strong>{user.career}</strong></div>{user.registration && <div><small>Matrícula</small><strong>{user.registration}</strong></div>}{user.teacherCode && <div><small>Código docente</small><strong>{user.teacherCode}</strong><span>{user.specialty || 'Sin especialidad registrada'}</span></div>}<div><small>Proyectos relacionados</small><strong>{user.relatedProjects}</strong></div><div><small>Último acceso</small><strong>{user.lastAccessAt ? formatDate(user.lastAccessAt) : 'Sin accesos registrados'}</strong></div></div></article>)}</div>}
+          {!isLoadingUsers && visibleUsers.length > 0 && <div className="admin-user-list">{visibleUsers.map((user) => <article className={user.active ? 'admin-user-card' : 'admin-user-card is-inactive'} key={user.id}><div className="admin-user-card-top"><div><span className={user.active ? 'admin-status status-registrado' : 'admin-status status-anulado'}>{user.active ? 'Activo' : 'Inactivo'}</span><h2>{user.fullName}</h2><p>{user.email}{user.phone ? ` · ${user.phone}` : ''}</p></div><div className="admin-user-actions"><button className="secondary-button" onClick={() => { setMessage(''); setEditingUser(user) }} type="button">Editar</button><button className={user.active ? 'danger-button' : 'primary-button'} disabled={user.id === data.user.id} onClick={() => void changeUserStatus(user, !user.active)} type="button">{user.active ? 'Desactivar' : 'Reactivar'}</button></div></div><div className="admin-role-badges">{user.roles.length > 0 ? user.roles.map((role) => <span className={`notification-role-badge role-${role.toLowerCase()}`} key={role}>{roleLabel(role)}</span>) : <span className="admin-empty-badge">Sin roles activos</span>}</div><div className="admin-user-details">{(user.studentId || user.careerId) && <div><small>Carrera</small><strong>{user.career}</strong></div>}{user.registration && <div><small>Matrícula</small><strong>{user.registration}</strong></div>}{user.teacherCode && <div><small>Código docente</small><strong>{user.teacherCode}</strong><span>{user.specialty || 'Sin especialidad registrada'}</span></div>}<div><small>Proyectos relacionados</small><strong>{user.relatedProjects}</strong></div><div><small>Último acceso</small><strong>{user.lastAccessAt ? formatDate(user.lastAccessAt) : 'Sin accesos registrados'}</strong></div></div></article>)}</div>}
           {!isLoadingUsers && usersData && visibleUsers.length === 0 && <section className="tutor-empty"><Icon name="user" /><strong>No encontramos usuarios con esos filtros.</strong><span>Prueba con otro término o registra una nueva persona.</span></section>}
         </>}
       </div>
@@ -2473,7 +2478,8 @@ function App() {
       portalVersion.current += 1
       setData(null); setNotifications([]); setPushNotice(null); setConnectionError('')
       knownNotificationIds.current.clear(); notificationFeedReady.current = false
-    } else setConnectionError('No pudimos conectar con el sistema. Tu sesión no se ha cerrado. Reintenta cuando tengas conexión.')
+    } else if (error instanceof ApiError && error.status >= 400 && error.status < 500) setConnectionError(error.message)
+    else setConnectionError('No pudimos conectar con el sistema. Tu sesión no se ha cerrado. Reintenta cuando tengas conexión.')
   }
 
   useEffect(() => {
@@ -2558,10 +2564,10 @@ function App() {
     try {
       const activeRole = data?.user.role ?? notification.role
       const targetRole = data?.user.roles.includes(notification.role) ? notification.role : activeRole
-      if (data && targetRole !== activeRole) await handleRoleChange(targetRole)
       if (!notification.readAt) await api(`/api/notifications/${notification.id}/read`, { method: 'POST' }).catch(portalError)
       const destination = notificationDestination(notification, targetRole)
-      await loadPortal()
+      if (data && targetRole !== activeRole) await handleRoleChange(targetRole)
+      else await loadPortal()
       if (destination === '/student' || destination === '/student/proponer-tutor') setView('home')
       if (destination === '/documentos') setView('documents')
       setNavigationTarget({ destination, projectId: notification.projectId, type: notification.type })
@@ -2585,16 +2591,16 @@ function App() {
   }, [data, pendingPushNotification])
 
   function sessionActions(user: User) {
-    return <SessionActions isSwitching={isSwitchingRole} notifications={notifications} unreadCount={unreadCount} onNotificationClick={handleNotificationClick} onRoleChange={handleRoleChange} user={user} />
+    return <SessionActions isSwitching={isSwitchingRole} notifications={notifications} unreadCount={unreadCount} onNotificationClick={handleNotificationClick} onRoleChange={(role) => handleRoleChange(role).catch(portalError)} user={user} />
   }
 
   let content: ReactNode
   if (isLoading) content = <main className="app-loading">Conectando con el sistema académico…</main>
   else if (!data && connectionError) content = <main className="app-loading"><div role="status"><p>{connectionError}</p><button className="primary-button" onClick={() => void loadPortal().catch(portalError)} type="button">Reintentar conexión</button></div></main>
   else if (!data || isPasswordResetFlow) content = <LoginView onAuthenticated={loadPortal} onPasswordReset={() => { setData(null); setNotifications([]); setIsPasswordResetFlow(false) }} />
-  else if ('pendingReviews' in data) content = <ReviewerPortal data={data} navigationTarget={navigationTarget} notifications={notifications} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
+  else if ('pendingReviews' in data) content = <ReviewerPortal data={data} unreadCount={unreadCount} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} notifications={notifications} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else if ('summary' in data) content = <AdminPortal data={data} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
-  else if ('invitations' in data) content = <TutorPortal data={data} navigationTarget={navigationTarget} notifications={notifications} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
+  else if ('invitations' in data) content = <TutorPortal data={data} unreadCount={unreadCount} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} notifications={notifications} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else content = view === 'home'
     ? <HomeView data={data} navigationTarget={navigationTarget} onDocuments={() => setView('documents')} onLogout={handleLogout} onProject={() => setView('project')} onRefresh={loadPortal} onNavigationHandled={() => setNavigationTarget(null)} sessionActions={sessionActions(data.user)} />
     : view === 'documents'

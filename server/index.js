@@ -323,6 +323,12 @@ function accountKind(email) {
   return null
 }
 
+function staffDomainMessage(email, roles) {
+  const kind = accountKind(email)
+  if (roles.includes('ESTUDIANTE')) return kind === 'ESTUDIANTE' ? null : 'El correo de un estudiante debe terminar en @est.univalle.edu.'
+  return kind === 'DOCENTE' ? null : 'El correo de Tutor, Revisor o Administrador debe terminar en @univalle.edu.'
+}
+
 export function initializeServerless() {
   initialization.promise ??= ensureRegistrationSchema().catch((error) => {
     initialization.promise = null
@@ -332,6 +338,19 @@ export function initializeServerless() {
 }
 
 async function ensureRegistrationSchema() {
+  const strictTeacherColumns = await pool.query(`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'titulacion' AND table_name = 'docentes'
+      AND column_name IN ('carrera_id', 'codigo_docente') AND is_nullable = 'NO'
+    LIMIT 1
+  `)
+  if (strictTeacherColumns.rows[0]) {
+    await pool.query(`
+      ALTER TABLE titulacion.docentes
+        ALTER COLUMN carrera_id DROP NOT NULL,
+        ALTER COLUMN codigo_docente DROP NOT NULL;
+    `)
+  }
   await pool.query(`
     ALTER TABLE titulacion.rondas_revision
       ALTER COLUMN fecha_limite DROP NOT NULL;
@@ -1369,8 +1388,6 @@ app.post('/api/auth/register', async (request, response, next) => {
     const password = request.body?.password
     const confirmPassword = request.body?.confirmPassword
     const careerId = text(request.body?.careerId)
-    const teacherCode = text(request.body?.teacherCode)
-    const specialty = text(request.body?.specialty)
     const kind = accountKind(email)
 
     if (firstName.length < 2 || lastName.length < 2) {
@@ -1385,11 +1402,8 @@ app.post('/api/auth/register', async (request, response, next) => {
     if (password !== confirmPassword) {
       return response.status(422).json({ message: 'Las contraseñas no coinciden.' })
     }
-    if (!isUuid(careerId)) {
-      return response.status(422).json({ message: kind === 'ESTUDIANTE' ? 'Selecciona tu carrera para crear tu perfil de estudiante.' : 'Selecciona tu carrera para crear tu perfil docente.' })
-    }
-    if (kind === 'DOCENTE' && teacherCode.length < 4) {
-      return response.status(422).json({ message: 'Ingresa tu código docente con al menos 4 caracteres.' })
+    if (kind === 'ESTUDIANTE' && !isUuid(careerId)) {
+      return response.status(422).json({ message: 'Selecciona tu carrera para crear tu perfil de estudiante.' })
     }
 
     databaseClient = await pool.connect()
@@ -1434,21 +1448,6 @@ app.post('/api/auth/register', async (request, response, next) => {
       studentRoleId = studentRole.rows[0].id
     }
 
-    if (kind === 'DOCENTE') {
-      const [career, duplicateTeacherCode] = await Promise.all([
-        databaseClient.query(`SELECT id FROM titulacion.carreras WHERE id = $1 AND activa`, [careerId]),
-        databaseClient.query(`SELECT id FROM titulacion.docentes WHERE codigo_docente = $1`, [teacherCode]),
-      ])
-      if (!career.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(422).json({ message: 'La carrera seleccionada no está disponible.' })
-      }
-      if (duplicateTeacherCode.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(409).json({ message: 'El código docente ya pertenece a otra persona.' })
-      }
-    }
-
     const user = await databaseClient.query(
       `INSERT INTO titulacion.usuarios (nombres, apellidos, correo, password_hash, activo)
        VALUES ($1, $2, $3, $4, false)
@@ -1471,9 +1470,8 @@ app.post('/api/auth/register', async (request, response, next) => {
       )
     } else {
       await databaseClient.query(
-        `INSERT INTO titulacion.docentes (usuario_id, carrera_id, codigo_docente, especialidad, activo)
-         VALUES ($1, $2, $3, $4, true)`,
-        [userId, careerId, teacherCode, specialty || null],
+        `INSERT INTO titulacion.docentes (usuario_id, activo) VALUES ($1, true)`,
+        [userId],
       )
     }
 
@@ -2190,8 +2188,6 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     const roles = normalizedRoles(request.body?.roles)
     const careerId = text(request.body?.careerId)
     const registration = text(request.body?.registration)
-    const teacherCode = text(request.body?.teacherCode)
-    const specialty = text(request.body?.specialty)
     const needsStudent = roles.includes('ESTUDIANTE')
     const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
 
@@ -2201,11 +2197,12 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     if (hasIncompatibleRoleCombination(roles)) {
       return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor y Revisor se asignan a perfiles docentes.' })
     }
-    if ((needsStudent || needsTeacher) && !isUuid(careerId)) {
-      return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante o docente.' })
+    const domainMessage = staffDomainMessage(email, roles)
+    if (domainMessage) return response.status(422).json({ message: domainMessage })
+    if (needsStudent && !isUuid(careerId)) {
+      return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante.' })
     }
     if (needsStudent && registration.length < 4) return response.status(422).json({ message: 'Registra el número de matrícula del estudiante.' })
-    if (needsTeacher && teacherCode.length < 4) return response.status(422).json({ message: 'Registra el código docente.' })
 
     await databaseClient.query('BEGIN')
     const existing = await databaseClient.query(`SELECT id FROM titulacion.usuarios WHERE lower(correo) = lower($1) FOR UPDATE`, [email])
@@ -2213,31 +2210,21 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
       await databaseClient.query('ROLLBACK')
       return response.status(409).json({ message: 'Ya existe un usuario con ese correo.' })
     }
-    if (needsStudent || needsTeacher) {
+    if (needsStudent) {
       const career = await databaseClient.query(`SELECT id FROM titulacion.carreras WHERE id = $1 AND activa`, [careerId])
       if (!career.rows[0]) {
         await databaseClient.query('ROLLBACK')
         return response.status(422).json({ message: 'La carrera seleccionada no está disponible.' })
       }
-    }
-    if (needsStudent) {
       const existingRegistration = await databaseClient.query(`SELECT id FROM titulacion.estudiantes WHERE registro_universitario = $1`, [registration])
       if (existingRegistration.rows[0]) {
         await databaseClient.query('ROLLBACK')
         return response.status(409).json({ message: 'La matrícula ya pertenece a otro estudiante.' })
       }
     }
-    if (needsTeacher) {
-      const existingTeacherCode = await databaseClient.query(`SELECT id FROM titulacion.docentes WHERE codigo_docente = $1`, [teacherCode])
-      if (existingTeacherCode.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(409).json({ message: 'El código docente ya pertenece a otra persona.' })
-      }
-    }
-
     const user = await databaseClient.query(
-      `INSERT INTO titulacion.usuarios (nombres, apellidos, correo, password_hash, telefono)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO titulacion.usuarios (nombres, apellidos, correo, password_hash, telefono, email_confirmado_en)
+       VALUES ($1, $2, $3, $4, $5, now())
        RETURNING id`,
       [firstName, lastName, email, await bcrypt.hash(password, 10), phone || null],
     )
@@ -2257,9 +2244,8 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     }
     if (needsTeacher) {
       await databaseClient.query(
-        `INSERT INTO titulacion.docentes (usuario_id, carrera_id, codigo_docente, especialidad)
-         VALUES ($1, $2, $3, $4)`,
-        [user.rows[0].id, careerId, teacherCode, specialty || null],
+        `INSERT INTO titulacion.docentes (usuario_id) VALUES ($1)`,
+        [user.rows[0].id],
       )
     }
     await recordAudit(databaseClient, request.session, {
@@ -2290,8 +2276,6 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     const roles = normalizedRoles(request.body?.roles)
     const careerId = text(request.body?.careerId)
     const registration = text(request.body?.registration)
-    const teacherCode = text(request.body?.teacherCode)
-    const specialty = text(request.body?.specialty)
     const active = typeof request.body?.active === 'boolean' ? request.body.active : null
     const needsStudent = roles.includes('ESTUDIANTE')
     const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
@@ -2304,20 +2288,30 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     }
     if (typeof password !== 'undefined' && typeof password !== 'string') return response.status(422).json({ message: 'La contraseña no es válida.' })
     if (typeof password === 'string' && password.length > 0 && password.length < 8) return response.status(422).json({ message: 'La nueva contraseña debe tener al menos 8 caracteres.' })
-    if ((needsStudent || needsTeacher) && !isUuid(careerId)) return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante o docente.' })
+    if (needsStudent && !isUuid(careerId)) return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante.' })
     if (needsStudent && registration.length < 4) return response.status(422).json({ message: 'Registra el número de matrícula del estudiante.' })
-    if (needsTeacher && teacherCode.length < 4) return response.status(422).json({ message: 'Registra el código docente.' })
     if (userId === request.session.usuario_id && (!active || !roles.includes('ADMINISTRADOR'))) {
       return response.status(422).json({ message: 'No puedes quitar tu propio acceso administrativo ni desactivar tu cuenta desde esta sesión.' })
     }
 
     await databaseClient.query('BEGIN')
-    const user = await databaseClient.query(`SELECT id FROM titulacion.usuarios WHERE id = $1 FOR UPDATE`, [userId])
+    const user = await databaseClient.query(`SELECT id, correo FROM titulacion.usuarios WHERE id = $1 FOR UPDATE`, [userId])
     if (!user.rows[0]) {
       await databaseClient.query('ROLLBACK')
       return response.status(404).json({ message: 'El usuario no existe.' })
     }
-    if (needsStudent || needsTeacher) {
+    // Cuentas legadas con otro dominio se pueden editar mientras no cambien el correo ni sumen roles.
+    const currentRoles = await databaseClient.query(
+      `SELECT r.codigo FROM titulacion.usuario_roles ur JOIN titulacion.roles r ON r.id = ur.rol_id WHERE ur.usuario_id = $1 AND ur.activo`,
+      [userId],
+    )
+    const addsRole = roles.some((role) => !currentRoles.rows.some((item) => item.codigo === role))
+    const domainMessage = email === user.rows[0].correo.toLowerCase() && !addsRole ? null : staffDomainMessage(email, roles)
+    if (domainMessage) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ message: domainMessage })
+    }
+    if (needsStudent) {
       const career = await databaseClient.query(`SELECT id FROM titulacion.carreras WHERE id = $1 AND activa`, [careerId])
       if (!career.rows[0]) {
         await databaseClient.query('ROLLBACK')
@@ -2367,14 +2361,6 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
         return response.status(409).json({ message: 'La matrícula ya pertenece a otro estudiante.' })
       }
     }
-    if (needsTeacher) {
-      const duplicateTeacherCode = await databaseClient.query(`SELECT id FROM titulacion.docentes WHERE codigo_docente = $1 AND usuario_id <> $2`, [teacherCode, userId])
-      if (duplicateTeacherCode.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(409).json({ message: 'El código docente ya pertenece a otra persona.' })
-      }
-    }
-
     await databaseClient.query(
       `UPDATE titulacion.usuarios
        SET nombres = $2, apellidos = $3, correo = $4, telefono = $5, activo = $6,
@@ -2444,16 +2430,13 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     if (needsTeacher) {
       if (teacher.rows[0]) {
         await databaseClient.query(
-          `UPDATE titulacion.docentes
-           SET carrera_id = $2, codigo_docente = $3, especialidad = $4, activo = $5
-           WHERE id = $1`,
-          [teacher.rows[0].id, careerId, teacherCode, specialty || null, active],
+          `UPDATE titulacion.docentes SET activo = $2 WHERE id = $1`,
+          [teacher.rows[0].id, active],
         )
       } else {
         await databaseClient.query(
-          `INSERT INTO titulacion.docentes (usuario_id, carrera_id, codigo_docente, especialidad, activo)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [userId, careerId, teacherCode, specialty || null, active],
+          `INSERT INTO titulacion.docentes (usuario_id, activo) VALUES ($1, $2)`,
+          [userId, active],
         )
       }
     } else if (teacher.rows[0]) {
@@ -2470,6 +2453,7 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
         type: 'ROLES_DOCENTE_ASIGNADOS',
         title: 'Roles docentes asignados',
         message: 'Administración asignó tus roles docentes. Ya puedes iniciar sesión en el sistema.',
+        link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : '/admin',
         queueEmail: true,
       })
     }

@@ -5,3 +5,4 @@ dist/
 !.env.example
 uploads/
 *.tsbuildinfo
+.playwright-mcp/
