@@ -33,6 +33,11 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · regresión E2E completa (commit 5c86e43)
+- **Qué pasó:** simulación automatizada `.qa-mail/e2e-full.js` (Playwright MCP, local contra Neon): recorrido de todos los menús y pestañas de Admin, Estudiante, Tutor y Revisor, historial de notificaciones, alta de cuentas desde Admin (sin matrícula), Formulario 1 (carrera preseleccionada, mensaje de campos faltantes), tutoría, revisores, ronda observada + V2, documento privado + defensa privada, documento final + defensa pública + ratificación, cierre con confirmación y vistas finales.
+- **Resultado:** 68/68 comprobaciones OK, 0 respuestas 5xx, 0 errores JS. Datos E2E borrados (0 `qa.*`).
+- **Para repetir:** `node <scratchpad>/e2e-admin.mjs` (o crear admin temporal), API local en modo captura, ejecutar `.qa-mail/e2e-full.js` con `browser_run_code_unsafe`, luego `node .qa-mail/e2e-cleanup.mjs`.
+
 ### 2026-11-20 · simulación E2E de titulación + auditoría de persistencia
 - **Qué pasó:** simulación completa en navegador (Playwright, local contra Neon): cuentas creadas desde Admin (estudiante, tutor, 2 revisores) → Formulario 1 → tutor acepta → admin asigna revisores y habilita → ronda 1 con observaciones de Revisor 2 → V2 con respuestas → ronda 2 aprobada → documento privado + defensa privada programada → aprobado → documento final + defensa pública → ratificado (APROBADO_INSTITUCIONAL) → admin cierra (FINALIZADO). Notificaciones llevan a la vista correcta en cada paso.
 - **Decisión (usuario):** cualquier observación de cualquier evaluador devuelve el documento al estudiante (comportamiento vigente).
