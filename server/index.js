@@ -26,6 +26,8 @@ const appBaseUrl = (process.env.APP_BASE_URL
 const vapidPublicKey = process.env.VAPID_PUBLIC_KEY?.trim()
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY?.trim()
 const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:soporte.titulacion@univalle.edu'
+// Programa académico del Formulario 1 según el código interno de la carrera.
+const programByCareerCode = { SIS: 'Ingenieria de Sistemas Informaticos', INF: 'Tecnico Superior en Desarrollo de Video Juegos' }
 const supportedRoles = ['ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR']
 const reviewFormatCriteria = ['TITULO', 'INDICE', 'ORDEN_GUIA', 'FORMATO', 'NUMERO_HOJAS', 'ETAPAS_INVESTIGACION', 'CRONOGRAMA', 'CITAS', 'REFERENCIAS', 'REDACCION']
 const reviewBackgroundCriteria = ['PROBLEMA', 'JUSTIFICACION', 'FUENTES', 'ANALISIS_LITERATURA', 'PERSPECTIVA_TEORICA', 'VINCULO_TEORIA', 'VIABILIDAD_OBJETIVOS', 'COHERENCIA_OBJETIVOS', 'METODOLOGIA_PERTINENTE', 'METODOLOGIA_RESPONDE']
@@ -134,6 +136,7 @@ function sanitizeUser(row) {
     teacherId: row.docente_id,
     registration: row.registro_universitario,
     career: row.carrera_nombre ?? 'Sin carrera asignada',
+    program: programByCareerCode[row.carrera_codigo] ?? '',
   }
 }
 
@@ -177,6 +180,7 @@ async function sessionFromRequest(request, response) {
        d.id AS docente_id,
        COALESCE(e.carrera_id, d.carrera_id) AS carrera_id,
        c.nombre AS carrera_nombre,
+       c.codigo AS carrera_codigo,
        COALESCE((
          SELECT array_agg(available_role.codigo ORDER BY CASE available_role.codigo
            WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END)
@@ -5639,7 +5643,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
         canUploadVersion: !document.revision_en_curso && document.permite_edicion_estudiante && (
           (document.tipo_documento === 'PERFIL_PROYECTO' && document.fase_codigo === 'REGISTRO' && !documentSuperseded(document))
           || (document.tipo_documento === 'DOCUMENTO_PRIVADO' && document.fase_codigo === 'DOCUMENTO_PRIVADO' && !documentSuperseded(document))
-          || (document.tipo_documento === 'DOCUMENTO_PUBLICO' && document.fase_codigo === 'DOCUMENTO_PUBLICO')
+          || (document.tipo_documento === 'DOCUMENTO_PUBLICO' && document.fase_codigo === 'DOCUMENTO_PUBLICO' && !documentSuperseded(document))
         ),
         createdAt: document.creado_en,
         totalVersions: document.total_versiones,
@@ -5950,7 +5954,7 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
       ? objectives.map(text).filter(Boolean)
       : []
 
-    const validPrograms = ['Ingenieria de Sistemas Informaticos', 'Tecnico Superior en Desarrollo de Video Juegos']
+    const validPrograms = Object.values(programByCareerCode)
     if (participants.length === 0 || !validPrograms.includes(program) || !address || !contactEmail.includes('@') || !title || !description || !scope || !generalObjective || !managementId || !modalityId || !isUuid(tutorId) || cleanObjectives.length === 0) {
       return response.status(422).json({ message: 'Completa los campos obligatorios y selecciona un tutor disponible de la lista.' })
     }

@@ -45,6 +45,7 @@ type UserBase = {
   fullName: string
   email: string
   career: string
+  program: string
   roles: RoleCode[]
 }
 type StudentUser = UserBase & {
@@ -931,10 +932,7 @@ function StudentForm({ data, onLogout, onRegistered, onDocuments, onHome, sessio
   const [managementId, setManagementId] = useState('')
   const [modalityId, setModalityId] = useState('')
   const [tutorId, setTutorId] = useState('')
-  const [program, setProgram] = useState(() => {
-    const career = data.user.career.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    return career.includes('sistemas') ? 'Ingenieria de Sistemas Informaticos' : career.includes('video') ? 'Tecnico Superior en Desarrollo de Video Juegos' : ''
-  })
+  const [program, setProgram] = useState(data.user.program)
   const [participants, setParticipants] = useState(data.user.fullName)
   const [address, setAddress] = useState('')
   const [landline, setLandline] = useState('')

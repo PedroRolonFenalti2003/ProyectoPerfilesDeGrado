@@ -38,6 +38,7 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 - **Decisión (usuario):** cualquier observación de cualquier evaluador devuelve el documento al estudiante (comportamiento vigente).
 - **Bugs corregidos:** POST /api/admin/projects escribía el archivo solo en disco (500 en Vercel) → ahora bytea; `vercel.json` includeFiles agrega `20261027_retirar_rol_director_carrera.sql`; mensaje del tutor ignoraba el resultado de la ronda; mensaje del revisor no decía quién faltaba; textos "perfil" en fases de defensa (`reviewDocumentLabel`); nombres de archivo largos desbordaban; Cerrar/Anular proyecto sin confirmación; vista del estudiante cerrada mostraba "Fase 1" y Cierre sin ✓; carrera no preseleccionada en Formulario 1; se podían subir versiones de perfil/doc privado en fases posteriores (ahora 409 `documentSuperseded`); alcance <20 chars daba 500 por CHECK (ahora 422); objetivo específico obligatorio sin asterisco y mensaje genérico (ahora lista campos faltantes); anulación abría modal sin motivo.
 - **Persistencia (auditoría Explore):** todo en Neon (sesiones, notificaciones, push, cola de correos, configuración, documentos bytea). Navegador solo guarda preferencias de push. 5 versiones antiguas de demo sin bytea y sin archivo local: irrecuperables (descarga da "no disponible").
+- **QA revisor (vuelta final):** `canUploadVersion` de DOCUMENTO_PUBLICO alineado con `documentSuperseded`; la sesión entrega `program` resuelto desde `programByCareerCode` (SIS/INF), usado por el Formulario 1 y por la validación de POST /api/projects. Carrera nueva = agregarla a `programByCareerCode`.
 - **Pruebas:** build + QA (`qa:tutor`, `qa:reviewer`, `qa:defenses`, `qa:admin-operations`, `qa:admin-users`, `qa:admin`) exit 0; Playwright verificó cada fix. Datos E2E borrados con `.qa-mail/e2e-cleanup.mjs` (259 filas, 0 `qa.*` restantes).
 
 ### 2026-11-20 · deploy manual + inicio configuración de correo
@@ -66,8 +67,6 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 
 ## 6. Pendientes y preguntas abiertas
 - [ ] Probar envío real con SMTP del usuario en producción (solo probado en modo captura).
-- [ ] QA (revisor Claude, pendiente por límite de uso del coder): `canUploadVersion` de DOCUMENTO_PUBLICO no aplica `documentSuperseded` (server/index.js ~5642): en proyecto cerrado la UI muestra subir versión y el servidor responde 409.
-- [ ] Preselección de carrera en Formulario 1 compara el nombre ('sistemas'/'video', src/App.tsx ~935); mejor que el servidor entregue `programa` resuelto del catálogo.
 - [ ] Datos de demo: 5 versiones de documento sin archivo (irrecuperables); considerar marcarlas o borrarlas.
 - [ ] Vistas de tutor/revisor muestran vacío (no "—") cuando el estudiante no tiene matrícula.
 - [ ] Botón para activar push en escritorio (hoy solo móvil).
