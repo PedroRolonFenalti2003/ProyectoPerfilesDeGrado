@@ -33,6 +33,14 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · el sistema funciona sin correo configurado
+- Decisión del usuario: Administración puede configurar el correo, pero si no lo hace el sistema debe funcionar igual.
+- Backend: helpers `emailAvailable(settings)` y `emailVerificationActive(settings)` (basados en `resolveSmtpOptions`). La comprobación por correo solo rige si hay SMTP; sin SMTP el autorregistro va a Solicitudes de registro. `request-password-reset` sin SMTP responde `emailUnavailable: true` con el mismo mensaje para cualquier correo y sin emitir token ("Pide a Administración que cambie tu contraseña desde Usuarios"). PUT de configuración fuerza comprobación y notificaciones en false sin SMTP y devuelve `notice`; auditoría y cancelación de cola usan los valores efectivos. Default de `verifyAccountsByEmail` sigue en true (gateado por SMTP).
+- UI: sin SMTP los dos switches quedan deshabilitados y desmarcados con aviso; texto dinámico de la comprobación; la guía SMTP aclara que configurar el correo es opcional.
+- QA (revisor Claude): 2 bugs y 3 riesgos; corregidos 4 (default, auditoría, cancelación de cola, estado oculto de switches). Mismatch `source`/`emailAvailable` en modo capture se deja (solo QA local).
+- Pruebas: API local sin SMTP → registro `pendingApproval` y aparece en Solicitudes, reset con `emailUnavailable` para correo existente e inexistente, switches deshabilitados. E2E completo (capture) 68/68. Datos QA limpiados, secuencia en 2.
+- E2E: espera tras abrir notificación subida a 4,5 s (falso negativo por carga lenta).
+
 ### 2026-11-21 · guía de configuración SMTP
 - Admin → Configuración → Servidor SMTP: botón "¿Cómo configurarlo?" abre un `Modal` (`SmtpHelp`) con requisitos, 7 pasos, tabla de valores comunes (Gmail smtp.gmail.com 587 / Microsoft 365 smtp.office365.com 587), problemas frecuentes y un prompt para IA (`SMTP_AI_PROMPT`) con botón Copiar (clipboard + fallback execCommand, aviso "Copiado").
 - Verificado con Playwright a 1280 y 390: abre, cierra con Escape y con "Cerrar", Copiar entrega el prompt completo (931 caracteres), sin scroll horizontal de página.

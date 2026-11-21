@@ -520,6 +520,10 @@ async function readMailSettings(databaseClient = pool) {
   return { smtp: null, verifyAccountsByEmail: true, notificationEmailsEnabled: false, ...(stored.rows[0]?.valor ?? {}) }
 }
 
+const emailAvailable = (settings) => resolveSmtpOptions(settings, process.env) !== null
+// Sin correo disponible el interruptor guardado se ignora: el registro pasa a aprobación manual.
+const emailVerificationActive = (settings) => Boolean(settings.verifyAccountsByEmail) && emailAvailable(settings)
+
 async function getMailer(databaseClient = pool) {
   return createMailTransport(resolveSmtpOptions(await readMailSettings(databaseClient), process.env), process.env)
 }
@@ -529,6 +533,7 @@ export async function processPendingEmails({ limit = 10 } = {}) {
   const settings = await readMailSettings()
   if (!settings.notificationEmailsEnabled) return { sent: 0, failed: 0, cancelled: 0 }
   const mailer = createMailTransport(resolveSmtpOptions(settings, process.env), process.env)
+  if (!mailer) return { sent: 0, failed: 0, cancelled: 0 }
   return deliverPendingEmails({ pool, mailer, appBaseUrl, limit, recipientFilter: mailer?.source === 'CAPTURE' ? 'qa.%' : null })
 }
 
@@ -1494,7 +1499,7 @@ app.post('/api/auth/register', async (request, response, next) => {
         return response.status(409).json({ message: 'Ya existe una cuenta registrada con ese correo institucional.' })
       }
       if (pending) {
-        if (!settings.verifyAccountsByEmail) {
+        if (!emailVerificationActive(settings)) {
           await databaseClient.query('ROLLBACK')
           return response.status(202).json({ message: 'Tu solicitud ya está registrada y espera aprobación de Administración.', pendingApproval: true })
         }
@@ -1585,7 +1590,7 @@ app.post('/api/auth/register', async (request, response, next) => {
     }
 
     await notifyAdministratorsOfRegistration(databaseClient, { name: `${firstName} ${lastName}`, email, kind, retry: Boolean(previous) })
-    if (!settings.verifyAccountsByEmail) {
+    if (!emailVerificationActive(settings)) {
       await databaseClient.query('COMMIT')
       return response.status(201).json({ message: 'Tu solicitud de registro fue enviada. Administración debe aprobarla antes de que puedas iniciar sesión.', pendingApproval: true })
     }
@@ -1617,7 +1622,7 @@ app.post('/api/auth/resend-confirmation', async (request, response, next) => {
   try {
     await initializeServerless()
     const email = text(request.body?.email).toLowerCase()
-    if (!accountKind(email) || !(await readMailSettings()).verifyAccountsByEmail) return response.json({ message: genericMessage })
+    if (!accountKind(email) || !emailVerificationActive(await readMailSettings())) return response.json({ message: genericMessage })
 
     const account = await pool.query(
       `SELECT id, nombres, correo
@@ -1652,6 +1657,9 @@ app.post('/api/auth/request-password-reset', async (request, response, next) => 
   const genericMessage = 'Si existe una cuenta activa para ese correo, recibirás un enlace para cambiar tu contraseña.'
   try {
     await initializeServerless()
+    if (!emailAvailable(await readMailSettings())) {
+      return response.json({ message: 'El envío de correos no está configurado. Pide a Administración que cambie tu contraseña desde Usuarios.', emailUnavailable: true })
+    }
     const email = text(request.body?.email).toLowerCase()
     if (!accountKind(email)) return response.json({ message: genericMessage })
 
@@ -1746,7 +1754,7 @@ app.post('/api/auth/confirm-email', async (request, response, next) => {
     await initializeServerless()
     const token = text(request.body?.token)
     if (!token) return response.status(400).json({ message: 'El enlace de confirmación no es válido.' })
-    if (!(await readMailSettings()).verifyAccountsByEmail) {
+    if (!emailVerificationActive(await readMailSettings())) {
       return response.status(403).json({ message: 'La comprobación por correo está desactivada. Tu solicitud espera aprobación de Administración.' })
     }
 
@@ -1914,7 +1922,7 @@ app.post('/api/auth/login', async (request, response, next) => {
           const pending = Boolean(row.registro_solicitado_en) && !row.email_confirmado_en
           if (row.registro_rechazado_en) message = rejectedRegistrationMessage
           else if (pending) {
-            message = (await readMailSettings()).verifyAccountsByEmail
+            message = emailVerificationActive(await readMailSettings())
               ? 'Confirma el enlace enviado a tu correo institucional antes de iniciar sesión.'
               : 'Tu cuenta está pendiente de aprobación por Administración.'
           } else message = 'Tu cuenta está desactivada. Comunícate con Administración.'
@@ -2617,6 +2625,7 @@ async function mailSettingsPayload(databaseClient = pool) {
       passwordReadable: readSmtpPassword(smtp, process.env.SETTINGS_ENCRYPTION_KEY) !== null,
     } : null,
     source: resolved?.source ?? 'NONE',
+    emailAvailable: emailAvailable(settings),
     verifyAccountsByEmail: settings.verifyAccountsByEmail,
     notificationEmailsEnabled: settings.notificationEmailsEnabled,
     encryptionAvailable: encryptionKeyAvailable(),
@@ -2685,9 +2694,17 @@ app.put('/api/admin/settings/email', requireAdministrator, async (request, respo
       smtp = { host: input.host, port: input.port, secure: input.secure, user: input.user, from: input.from, passwordEncrypted }
       changed.push('smtp')
     }
-    if (current.verifyAccountsByEmail !== body.verifyAccountsByEmail) changed.push('verifyAccountsByEmail')
-    if (Boolean(current.notificationEmailsEnabled) !== body.notificationEmailsEnabled) changed.push('notificationEmailsEnabled')
-    if (!current.notificationEmailsEnabled && body.notificationEmailsEnabled) {
+    let verify = body.verifyAccountsByEmail
+    let notify = body.notificationEmailsEnabled
+    let notice
+    if ((verify || notify) && !emailAvailable({ smtp })) {
+      verify = false
+      notify = false
+      notice = 'Sin servidor SMTP, la comprobación por correo y los correos de notificación quedan desactivados.'
+    }
+    if (current.verifyAccountsByEmail !== verify) changed.push('verifyAccountsByEmail')
+    if (Boolean(current.notificationEmailsEnabled) !== notify) changed.push('notificationEmailsEnabled')
+    if (!current.notificationEmailsEnabled && notify) {
       // Nunca se envía el backlog histórico ni lo encolado mientras el envío estaba apagado.
       await databaseClient.query(
         `UPDATE titulacion.cola_correos_notificacion
@@ -2699,7 +2716,7 @@ app.put('/api/admin/settings/email', requireAdministrator, async (request, respo
       `UPDATE titulacion.configuracion_sistema
        SET valor = $1::jsonb, actualizado_en = now(), actualizado_por_usuario_id = $2
        WHERE clave = 'correo'`,
-      [JSON.stringify({ smtp, verifyAccountsByEmail: body.verifyAccountsByEmail, notificationEmailsEnabled: body.notificationEmailsEnabled }), request.session.usuario_id],
+      [JSON.stringify({ smtp, verifyAccountsByEmail: verify, notificationEmailsEnabled: notify }), request.session.usuario_id],
     )
     await recordAudit(databaseClient, request.session, {
       action: 'ACTUALIZAR_CONFIGURACION_CORREO',
@@ -2707,7 +2724,7 @@ app.put('/api/admin/settings/email', requireAdministrator, async (request, respo
       detail: { changed, passwordChanged: Boolean(input?.password) },
     })
     await databaseClient.query('COMMIT')
-    return response.json(await mailSettingsPayload())
+    return response.json({ ...(await mailSettingsPayload()), ...(notice ? { notice } : {}) })
   } catch (error) {
     if (databaseClient) await databaseClient.query('ROLLBACK').catch(() => undefined)
     return next(error)

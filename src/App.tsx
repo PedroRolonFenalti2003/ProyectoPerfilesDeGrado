@@ -699,7 +699,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
     setIsSubmitting(true)
     setMessage('')
     try {
-      const result = await api<{ message: string }>('/api/auth/request-password-reset', {
+      const result = await api<{ message: string; emailUnavailable?: boolean }>('/api/auth/request-password-reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
@@ -2214,6 +2214,8 @@ function AdminRegistrationRequests({ onChanged, onMessage, onTeacherApproved }: 
 type MailSettingsResponse = {
   smtp: { host: string; port: number; secure: boolean; user: string; from: string; passwordConfigured: boolean; passwordReadable: boolean } | null
   source: 'DATABASE' | 'ENVIRONMENT' | 'NONE'
+  emailAvailable: boolean
+  notice?: string
   verifyAccountsByEmail: boolean
   notificationEmailsEnabled: boolean
   encryptionAvailable: boolean
@@ -2255,6 +2257,7 @@ function SmtpHelp() {
     <button className="secondary-button smtp-help-button" onClick={() => setOpen(true)} type="button">¿Cómo configurarlo?</button>
     {open && <Modal className="notification-history-dialog smtp-help-dialog" label="Cómo configurar el servidor SMTP" onClose={() => setOpen(false)}>
       <h2>Cómo configurar el servidor SMTP</h2>
+      <p>Configurar el correo es opcional. Sin él, el sistema funciona igual: los registros nuevos se aprueban en Solicitudes de registro, los avisos llegan dentro de la app y como notificaciones push, y Administración cambia contraseñas desde Usuarios.</p>
       <h3>Qué necesitas</h3>
       <p>Una cuenta de correo que enviará los avisos (ideal una cuenta institucional dedicada, por ejemplo no-reply) y acceso a su configuración de seguridad.</p>
       <h3>Pasos</h3>
@@ -2317,8 +2320,8 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
     setUser(payload.smtp?.user ?? '')
     setFrom(payload.smtp?.from ?? '')
     setPassword('')
-    setVerify(payload.verifyAccountsByEmail)
-    setNotify(payload.notificationEmailsEnabled)
+    setVerify(Boolean(payload.emailAvailable && payload.verifyAccountsByEmail))
+    setNotify(Boolean(payload.emailAvailable && payload.notificationEmailsEnabled))
   }
 
   async function load() {
@@ -2339,12 +2342,13 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
     onMessage('')
     try {
       const smtp = host.trim() ? { host: host.trim(), port: Number(port), secure, user: user.trim(), from: from.trim(), ...(password ? { password } : {}) } : undefined
-      apply(await api<MailSettingsResponse>('/api/admin/settings/email', {
+      const saved = await api<MailSettingsResponse>('/api/admin/settings/email', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ smtp, verifyAccountsByEmail: verify, notificationEmailsEnabled: notify }),
-      }))
-      setStatus('Configuración guardada.')
+      })
+      apply(saved)
+      setStatus(saved.notice ? `Configuración guardada. ${saved.notice}` : 'Configuración guardada.')
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'No fue posible guardar la configuración.')
     } finally {
@@ -2386,10 +2390,11 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
       <label className="form-field" htmlFor="smtp-password"><span>Contraseña</span><input autoComplete="new-password" id="smtp-password" onChange={(event) => setPassword(event.target.value)} placeholder={settings.smtp?.passwordConfigured ? 'Configurada — deja vacío para no cambiarla' : ''} type="password" value={password} /></label>
     </div>
     <div className="admin-operation-heading"><Icon name="check" /><div><h2>Opciones</h2></div></div>
-    <label className="admin-role-check" htmlFor="switch-verify"><input checked={verify} id="switch-verify" onChange={(event) => setVerify(event.target.checked)} type="checkbox" /><span>Comprobación de cuentas por correo</span></label>
-    <p>Desactivada, todo autorregistro queda pendiente hasta que Administración lo apruebe en Solicitudes de registro.</p>
-    <label className="admin-role-check" htmlFor="switch-notify"><input checked={notify} id="switch-notify" onChange={(event) => setNotify(event.target.checked)} type="checkbox" /><span>Enviar correos de notificación</span></label>
+    <label className="admin-role-check" htmlFor="switch-verify"><input checked={verify && settings.emailAvailable} disabled={!settings.emailAvailable} id="switch-verify" onChange={(event) => setVerify(event.target.checked)} type="checkbox" /><span>Comprobación de cuentas por correo</span></label>
+    <p>{verify && settings.emailAvailable ? 'Los nuevos usuarios confirman su cuenta desde el enlace enviado a su correo.' : 'Desactivada, todo autorregistro queda pendiente hasta que Administración lo apruebe en Solicitudes de registro.'}</p>
+    <label className="admin-role-check" htmlFor="switch-notify"><input checked={notify && settings.emailAvailable} disabled={!settings.emailAvailable} id="switch-notify" onChange={(event) => setNotify(event.target.checked)} type="checkbox" /><span>Enviar correos de notificación</span></label>
     <p>Al activarlo se descartan los correos de notificación acumulados mientras estaba apagado.</p>
+    {!settings.emailAvailable && <p><small>Requiere configurar el servidor SMTP. Mientras tanto, los registros nuevos esperan aprobación en Solicitudes de registro.</small></p>}
     {status && <p className="student-message is-visible tutor-message" role="status">{status}</p>}
     <div className="tutor-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? 'Procesando…' : 'Guardar'}</button></div>
     <div className="admin-defense-form-fields">
