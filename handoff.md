@@ -33,6 +33,12 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · limpieza de textos de la interfaz + login centrado
+- **Qué pasó:** evaluación (Explore) de ~150 textos redundantes; se quitaron kickers en mayúsculas, subtítulos que repetían el título, breadcrumbs, tarjetas decorativas ("Seguimiento centralizado… PostgreSQL", "Antes de comenzar", progreso fijo 0%), contadores duplicados de la campana y la marca repetida en 7 portales (ahora componente `PortalBrand`: logo + "Seguimiento de Titulación ISI"). Login rediseñado como tarjeta centrada (logo + h1 "Seguimiento de Titulación ISI"), `<title>` actualizado. Logos y paleta sin cambios.
+- **Restaurado tras QA (revisor Claude):** "Marcar como leída" en el historial de la campana (todos los roles; se eliminó la vista muerta `notifications` de tutor/revisor); confirmación al cancelar el Formulario 1 con datos; avisos cortos (respuestas+archivo juntos, Formulario 1 solo lectura para admin, recuperación de contraseña, convocatoria pendiente de defensa); límite de archivo siempre visible.
+- **Respaldo:** tag `respaldo-antes-limpieza-ui-2026-11-21` y rama `respaldo/antes-limpieza-ui` en GitHub (= `832e666`). Para volver: `git checkout respaldo-antes-limpieza-ui-2026-11-21` o redeploy del deploy anterior en Vercel.
+- **Pruebas:** build OK; `e2e-full.js` 68/68; Playwright verificó login escritorio/móvil, marcar como leída (contador 9→8) y modal de cancelar. Datos QA borrados.
+
 ### 2026-11-21 · regresión E2E completa (commit 5c86e43)
 - **Qué pasó:** simulación automatizada `.qa-mail/e2e-full.js` (Playwright MCP, local contra Neon): recorrido de todos los menús y pestañas de Admin, Estudiante, Tutor y Revisor, historial de notificaciones, alta de cuentas desde Admin (sin matrícula), Formulario 1 (carrera preseleccionada, mensaje de campos faltantes), tutoría, revisores, ronda observada + V2, documento privado + defensa privada, documento final + defensa pública + ratificación, cierre con confirmación y vistas finales.
 - **Resultado:** 68/68 comprobaciones OK, 0 respuestas 5xx, 0 errores JS. Datos E2E borrados (0 `qa.*`).

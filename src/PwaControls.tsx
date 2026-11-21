@@ -114,7 +114,7 @@ export function PwaControls({ userId }: { userId: string }) {
   if (!open) return null
   return <Modal className="pwa-dialog" label="Notificaciones en este dispositivo" onClose={close}>
     <section className="mobile-push-dialog">
-      <p className="eyebrow">AVISOS DEL PROCESO</p><h2>Mantente al tanto de tu proyecto</h2>
+      <h2>Activar notificaciones</h2>
       <p>{needsInstall ? 'En iPhone o iPad, usa Compartir → Añadir a pantalla de inicio en Safari. Abre la aplicación desde ese icono para activar los avisos (iOS 16.4 o posterior).' : !supported() ? 'Este navegador no admite Web Push. Prueba en un navegador compatible y una conexión HTTPS. Tus avisos internos siguen disponibles.' : config?.configured ? 'Recibe avisos aunque la aplicación esté cerrada. El dispositivo debe tener conexión y permitir notificaciones.' : config ? 'Los avisos push aún no están habilitados en el servidor. Las notificaciones internas siguen disponibles.' : 'Comprobando la disponibilidad de los avisos…'}</p>
       {message && <p className="mobile-push-message" role="status">{message}</p>}
       <div className="mobile-push-actions">
