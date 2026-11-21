@@ -1004,3 +1004,13 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
   button:active:not(:disabled), .primary-button:hover:not(:disabled), .submit-button:hover:not(:disabled), .role-switcher-trigger:hover, .role-option:hover:not(:disabled) { transform: none; }
 }
 .pwa-dialog .mobile-push-dialog { animation: none; }
+
+.admin-operation-heading .smtp-help-button { margin-left: auto; }
+.smtp-help-dialog { max-width: 640px; }
+.smtp-help-dialog h2 { color: var(--univalle-wine); font-size: 16px; margin: 0 0 8px; }
+.smtp-help-dialog h3 { color: #4b3e42; font-size: 13px; margin: 16px 0 6px; }
+.smtp-help-dialog li { margin-bottom: 4px; }
+.smtp-help-table { overflow-x: auto; }
+.smtp-help-table table { border-collapse: collapse; font-size: 12px; width: 100%; }
+.smtp-help-table th, .smtp-help-table td { border: 1px solid #e8dce1; padding: 6px 8px; text-align: left; }
+.smtp-help-prompt { border: 1px solid #e8dce1; border-radius: 8px; box-sizing: border-box; font: inherit; font-size: 12px; padding: 8px; resize: vertical; width: 100%; }

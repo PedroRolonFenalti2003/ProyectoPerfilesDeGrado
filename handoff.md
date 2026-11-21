@@ -33,6 +33,10 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · guía de configuración SMTP
+- Admin → Configuración → Servidor SMTP: botón "¿Cómo configurarlo?" abre un `Modal` (`SmtpHelp`) con requisitos, 7 pasos, tabla de valores comunes (Gmail smtp.gmail.com 587 / Microsoft 365 smtp.office365.com 587), problemas frecuentes y un prompt para IA (`SMTP_AI_PROMPT`) con botón Copiar (clipboard + fallback execCommand, aviso "Copiado").
+- Verificado con Playwright a 1280 y 390: abre, cierra con Escape y con "Cerrar", Copiar entrega el prompt completo (931 caracteres), sin scroll horizontal de página.
+
 ### 2026-11-21 · fuente Montserrat y fondo del login
 - Decisión del usuario: Montserrat (elegida entre 8 opciones) en toda la app, reemplaza Plus Jakarta Sans.
 - Login: foto de la Facultad de Informática y Electrónica (`src/assets/login-facultad.jpg`, 500x333) como fondo con capa guinda (0.62) y blur 2px; tarjeta blanca centrada sin cambios.

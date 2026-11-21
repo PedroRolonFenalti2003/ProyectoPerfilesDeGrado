@@ -2220,6 +2220,80 @@ type MailSettingsResponse = {
   queue: { pending: number; error: number; sentLast24h: number }
 }
 
+const SMTP_AI_PROMPT = `Necesito configurar el envío de correos SMTP en una aplicación web (usa Nodemailer). La aplicación me pide estos campos:
+- Servidor (host)
+- Puerto
+- Conexión segura (SSL/TLS): casilla que activa TLS directo; se marca con el puerto 465 y se deja desmarcada con el puerto 587 (STARTTLS)
+- Usuario
+- Remitente (formato: Nombre <correo@dominio>)
+- Contraseña
+
+Mi correo de envío es: [tu correo, por ejemplo no-reply@univalle.edu]
+Mi proveedor de correo es: [Gmail / Google Workspace / Outlook / Microsoft 365 / otro / no sé]
+
+Explícame paso a paso, para alguien sin experiencia técnica:
+1. Cómo saber cuál es mi proveedor si no lo sé.
+2. Qué valor exacto va en cada campo.
+3. Si necesito una contraseña de aplicación o activar SMTP autenticado, y cómo hacerlo con los menús actuales de mi proveedor.
+4. Qué hacer si al enviar el correo de prueba aparece un error de autenticación o de tiempo de espera.
+No me pidas mi contraseña real.`
+
+function SmtpHelp() {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const promptRef = useRef<HTMLTextAreaElement>(null)
+  async function copy() {
+    let ok = false
+    try { await navigator.clipboard.writeText(SMTP_AI_PROMPT); ok = true } catch { /* fallback abajo */ }
+    if (!ok) {
+      promptRef.current?.select()
+      try { ok = document.execCommand('copy') } catch { ok = false }
+    }
+    if (ok) { setCopied(true); window.setTimeout(() => setCopied(false), 2000) }
+  }
+  return <>
+    <button className="secondary-button smtp-help-button" onClick={() => setOpen(true)} type="button">¿Cómo configurarlo?</button>
+    {open && <Modal className="notification-history-dialog smtp-help-dialog" label="Cómo configurar el servidor SMTP" onClose={() => setOpen(false)}>
+      <h2>Cómo configurar el servidor SMTP</h2>
+      <h3>Qué necesitas</h3>
+      <p>Una cuenta de correo que enviará los avisos (ideal una cuenta institucional dedicada, por ejemplo no-reply) y acceso a su configuración de seguridad.</p>
+      <h3>Pasos</h3>
+      <ol>
+        <li>Consigue los datos SMTP de tu proveedor (tabla de abajo o usa el mensaje para IA).</li>
+        <li>Si es Gmail o Google Workspace: activa la verificación en 2 pasos y crea una contraseña de aplicación en myaccount.google.com, Seguridad, Contraseñas de aplicaciones. Usa esa clave de 16 caracteres, no tu contraseña normal.</li>
+        <li>Si es Outlook o Microsoft 365: el administrador debe tener habilitado "SMTP autenticado" para ese buzón. Si no, pide a TI de la universidad los datos SMTP.</li>
+        <li>Llena los campos: Servidor, Puerto, Conexión segura, Usuario (correo completo), Remitente (formato <code>Nombre &lt;correo@dominio&gt;</code>, normalmente el mismo correo del usuario) y Contraseña.</li>
+        <li>Pulsa Guardar.</li>
+        <li>Pulsa "Enviar correo de prueba" y revisa la bandeja y el spam.</li>
+        <li>Si llega, activa "Enviar correos de notificación" y/o "Comprobación de cuentas por correo" según necesites, y pulsa Guardar.</li>
+      </ol>
+      <h3>Valores comunes</h3>
+      <div className="smtp-help-table"><table>
+        <thead><tr><th>Proveedor</th><th>Servidor</th><th>Puerto</th><th>Conexión segura</th></tr></thead>
+        <tbody>
+          <tr><td>Gmail / Google Workspace</td><td>smtp.gmail.com</td><td>587</td><td>No marcar (o 465 marcado)</td></tr>
+          <tr><td>Outlook / Microsoft 365</td><td>smtp.office365.com</td><td>587</td><td>No marcar</td></tr>
+          <tr><td>Otro / servidor propio</td><td>Lo da TI o el proveedor</td><td>587 o 465</td><td>Marcar solo con 465</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Problemas frecuentes</h3>
+      <ul>
+        <li>"Autenticación fallida": revisa el usuario y la contraseña de aplicación.</li>
+        <li>"Tiempo de espera": puerto o casilla SSL incorrectos (587 sin marcar, 465 marcado).</li>
+        <li>El correo llega a spam: usa el mismo correo en Remitente y Usuario.</li>
+      </ul>
+      <h3>Pídele ayuda a una IA</h3>
+      <p>Copia este mensaje y pégalo en ChatGPT, Claude o Gemini. Reemplaza lo que está entre corchetes.</p>
+      <textarea aria-label="Mensaje para la IA" className="smtp-help-prompt" readOnly ref={promptRef} rows={12} value={SMTP_AI_PROMPT} />
+      <div className="tutor-actions">
+        <button className="secondary-button" onClick={() => void copy()} type="button">Copiar</button>
+        <span aria-live="polite" role="status">{copied ? 'Copiado' : ''}</span>
+        <button className="primary-button" onClick={() => setOpen(false)} type="button">Cerrar</button>
+      </div>
+    </Modal>}
+  </>
+}
+
 function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void }) {
   const [settings, setSettings] = useState<MailSettingsResponse | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -2299,7 +2373,7 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
   if (!settings) return <section className="documents-loading">Cargando…</section>
   const sourceLabel = settings.source === 'DATABASE' ? 'Configuración guardada en el sistema' : settings.source === 'ENVIRONMENT' ? 'Variables de entorno del servidor' : 'Sin servidor configurado'
   return <form className="admin-operation-card" onSubmit={(event) => void save(event)}>
-    <div className="admin-operation-heading"><Icon name="file" /><div><h2>Servidor SMTP</h2></div></div>
+    <div className="admin-operation-heading"><Icon name="file" /><div><h2>Servidor SMTP</h2></div><SmtpHelp /></div>
     <p>Origen activo: <strong>{sourceLabel}</strong>. Cola de notificaciones: {settings.queue.pending} pendientes, {settings.queue.error} con error, {settings.queue.sentLast24h} enviados en 24 h.</p>
     {!settings.encryptionAvailable && <p className="student-message is-visible tutor-message">El servidor no tiene SETTINGS_ENCRYPTION_KEY: no se puede guardar una contraseña nueva.</p>}
     {settings.smtp?.passwordConfigured && !settings.smtp.passwordReadable && <p className="student-message is-visible tutor-message">La contraseña guardada no se puede leer. Vuelve a escribirla y guarda.</p>}
