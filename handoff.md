@@ -33,6 +33,11 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · tipografía Plus Jakarta Sans + ajustes con datos de demo
+- **Qué pasó:** con la skill ui-ux-pro-max (pairing "Friendly SaaS": una sola familia para apps/paneles) se reemplazó DM Sans + Playfair Display + Georgia por Plus Jakarta Sans (pesos 400-800, jerarquía por peso, cifras tabulares en tarjetas de estadísticas). Colores, logos y layout sin cambios.
+- **Ajustes:** el header oculta "Sin carrera asignada" en docentes/admins; el aviso del estudiante en fase de documento privado/público refleja si ya entregó el documento y la fecha/lugar de la defensa; tildes corregidas en textos visibles ("Revisión del tutor…", "Aún faltan dictámenes…").
+- **Pruebas:** recorrido sin escrituras de las 8 cuentas demo en local (todas las vistas con h1, sin 5xx/JS; Carla cambia entre Tutor/Revisor/Administración); `e2e-full.js` 68/68; datos QA borrados y `seq_codigo_proyecto` reajustada (próximo TIT-2026-000003). Datos demo intactos (8 usuarios, 2 proyectos).
+
 ### 2026-11-21 · base reiniciada con datos de demostración
 - **Decisión (usuario, confirmada explícitamente):** borrar todos los datos de Neon y dejar datos de demostración realistas.
 - **Respaldo previo:** `pg_dump` completo en `C:/Users/Peter/Documents/respaldos-stit/neon-produccion-2026-11-21-antes-de-datos-demo.dump` (restaurar con `pg_restore --clean --no-owner -d <DATABASE_URL> <archivo>`).

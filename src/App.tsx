@@ -508,7 +508,7 @@ function SessionActions({ user, notifications, unreadCount, isSwitching, onRoleC
     {historyOpen && <NotificationHistory onClose={() => setHistoryOpen(false)} onMarkRead={onMarkRead} onOpen={onNotificationClick} />}
     <PwaControls key={user.id} userId={user.id} />
     <RoleSwitcher isSwitching={isSwitching} onRoleChange={onRoleChange} user={user} />
-    <span className="student-avatar">{initials}</span><span><strong>{user.fullName}</strong><small>{user.career}</small></span>
+    <span className="student-avatar">{initials}</span><span><strong>{user.fullName}</strong>{user.career && user.career !== "Sin carrera asignada" && <small>{user.career}</small>}</span>
   </div>
 }
 
@@ -872,8 +872,20 @@ function DefenseScheduleStatus({ defenses }: { defenses: DefenseSchedules }) {
 }
 
 function ExistingProject({ project, message, rejectionReasons, reviewProgress }: { project: Project; message: string; rejectionReasons: ProjectRejectionReason[]; reviewProgress: Bootstrap['reviewProgress'] }) {
+  const [documentTypesDelivered, setDocumentTypesDelivered] = useState<string[]>([])
+  useEffect(() => {
+    if (!['EN_DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PUBLICO'].includes(project.statusCode)) return
+    api<{ documents: StudentDocument[] }>('/api/documents').then((result) => setDocumentTypesDelivered(result.documents.filter((document) => document.totalVersions > 0).map((document) => document.type))).catch(() => undefined)
+  }, [project.statusCode])
   const status = projectStatusPresentation(project.statusCode)
-  const pending = reviewProgress.filter((item) => item.decision === 'PENDIENTE').map((item) => item.type === 'TUTOR' ? 'Revision del tutor' : item.type === 'REVISOR_1' ? 'Revision del Revisor 1' : 'Revision del Revisor 2')
+  const isPrivateStage = project.statusCode === 'EN_DOCUMENTO_PRIVADO'
+  if ((isPrivateStage || project.statusCode === 'EN_DOCUMENTO_PUBLICO') && documentTypesDelivered.includes(isPrivateStage ? 'DOCUMENTO_PRIVADO' : 'DOCUMENTO_PUBLICO')) {
+    const schedule = isPrivateStage ? project.defenses.private : project.defenses.public
+    status.label = isPrivateStage ? 'Documento para defensa privada entregado' : 'Documento final entregado'
+    status.message = 'Documento entregado. Está en revisión del tutor y los revisores.'
+    if (schedule.scheduledAt) status.message += ` Defensa ${isPrivateStage ? 'privada' : 'pública'}: ${formatDate(schedule.scheduledAt)}${schedule.location ? ` · ${schedule.location}` : ''}`
+  }
+  const pending = reviewProgress.filter((item) => item.decision === 'PENDIENTE').map((item) => item.type === 'TUTOR' ? 'Revisión del tutor' : item.type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2')
   const defensePending = defensePendingMessage(project.defenses)
   const phases = [
     { code: 'REGISTRO', label: 'Perfil', detail: 'Registro' },

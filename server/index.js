@@ -4506,7 +4506,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     const pending = await databaseClient.query(`SELECT count(*)::int AS total FROM titulacion.revisiones WHERE ronda_revision_id=$1 AND decision='PENDIENTE'`, [project.round_id])
     if (pending.rows[0].total > 0) {
       await databaseClient.query('COMMIT')
-      return response.json({ message: 'Revision del tutor registrada. Aun faltan dictamenes de los revisores.', roundCompleted: false })
+      return response.json({ message: 'Revisión del tutor registrada. Aún faltan dictámenes de los revisores.', roundCompleted: false })
     }
     const roundDecisions = await databaseClient.query(`SELECT decision FROM titulacion.revisiones WHERE ronda_revision_id=$1`, [project.round_id])
     const hasObservations = roundDecisions.rows.some((item) => item.decision === 'OBSERVADO' || item.decision === 'RECHAZADO')
@@ -5183,7 +5183,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
     const feedbackByReview = new Map()
     for (const row of feedback.rows) {
       const current = feedbackByReview.get(row.revision_id) ?? {
-        reviewer: row.assignment_type === 'TUTOR' ? `Revision del tutor: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revision del Revisor 1' : 'Revision del Revisor 2'}: ${row.revisor}`,
+        reviewer: row.assignment_type === 'TUTOR' ? `Revisión del tutor: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2'}: ${row.revisor}`,
         roundNumber: row.numero_ronda,
         sourceVersion: row.numero_version,
         comment: row.comentario_general,
