@@ -33,6 +33,10 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · animaciones de la interfaz
+- **Qué pasó:** animaciones sobrias solo con CSS (sin dependencias), guiadas por ui-ux-pro-max: tokens `--ease-out`, `--ease-in`, `--dur-fast/base/slow`; entrada de vista (fade + translateY) disparada con `key` por vista (no por datos, sin re-animar en refrescos); stagger corto en listas/tarjetas; login con entrada y crossfade entre sub-vistas; botones con transición de color, press y elevación solo en `hover:hover`; modales/diálogos, campana y menú de rol con entrada; badge con "pop" al cambiar; avisos con entrada; barra de fases dibujada con scaleX; pulso en "Cargando…". `prefers-reduced-motion: reduce` las desactiva.
+- **QA:** Playwright verificó animaciones activas y reducción de movimiento; se corrigió una key duplicada en el login (aviso de React). `e2e-full.js` 68/68; datos QA borrados, `seq_codigo_proyecto` reajustada, datos demo intactos.
+
 ### 2026-11-21 · tipografía Plus Jakarta Sans + ajustes con datos de demo
 - **Qué pasó:** con la skill ui-ux-pro-max (pairing "Friendly SaaS": una sola familia para apps/paneles) se reemplazó DM Sans + Playfair Display + Georgia por Plus Jakarta Sans (pesos 400-800, jerarquía por peso, cifras tabulares en tarjetas de estadísticas). Colores, logos y layout sin cambios.
 - **Ajustes:** el header oculta "Sin carrera asignada" en docentes/admins; el aviso del estudiante en fase de documento privado/público refleja si ya entregó el documento y la fecha/lugar de la defensa; tildes corregidas en textos visibles ("Revisión del tutor…", "Aún faltan dictámenes…").

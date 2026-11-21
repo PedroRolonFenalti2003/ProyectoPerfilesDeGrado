@@ -498,7 +498,7 @@ function SessionActions({ user, notifications, unreadCount, isSwitching, onRoleC
 
   return <div className="session-info">
     <div className={isNotificationOpen ? 'notification-menu is-open' : 'notification-menu'} ref={notificationMenuRef}>
-      <button aria-expanded={isNotificationOpen} aria-haspopup="menu" aria-label="Ver notificaciones" className="notification-bell" onClick={() => setIsNotificationOpen((open) => !open)} type="button"><Icon name="bell" />{unreadCount > 0 && <b>{unreadCount > 9 ? '9+' : unreadCount}</b>}</button>
+      <button aria-expanded={isNotificationOpen} aria-haspopup="menu" aria-label="Ver notificaciones" className="notification-bell" onClick={() => setIsNotificationOpen((open) => !open)} type="button"><Icon name="bell" />{unreadCount > 0 && <b key={unreadCount}>{unreadCount > 9 ? '9+' : unreadCount}</b>}</button>
       <div aria-label="Notificaciones" className="notification-popover">
         <div><strong>Notificaciones</strong><span>{unreadCount > 0 ? `${unreadCount} sin leer` : 'Todo al día'}</span></div>
         {notifications.length === 0 ? <p className="notification-empty">No tienes notificaciones.</p> : notifications.slice(0, 6).map((notification) => <button className={notification.readAt ? 'notification-popover-item' : 'notification-popover-item is-unread'} key={notification.id} onClick={() => { setIsNotificationOpen(false); void onNotificationClick(notification) }} type="button"><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><small>{notification.message}</small></button>)}
@@ -753,7 +753,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
       <section className="form-panel" id="inicio" aria-label="Inicio de sesión">
         <div className="form-wrapper">
           <div className="login-brand"><BrandLogo /><h1>Seguimiento de Titulación ISI</h1></div>
-          <header className="form-heading">
+          <header className="form-heading" key={`heading-${view}`}>
             <h2>{view === 'signup' ? 'Crea tu cuenta' : view === 'confirmation-pending' ? 'Confirma tu correo' : view === 'approval-pending' ? 'Solicitud enviada' : view === 'role-assignment-pending' ? 'Roles pendientes' : view === 'password-recovery' ? 'Recupera tu acceso' : view === 'password-reset' ? 'Nueva contraseña' : 'Bienvenido'}</h2>
             {(view === 'signup' || view === 'password-recovery') && <p>{view === 'signup' ? 'Usa tu correo institucional.' : 'Te enviaremos un enlace a tu correo institucional.'}</p>}
           </header>
@@ -785,7 +785,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
               <button className="text-button" disabled={isSubmitting} onClick={() => { setMessage(''); setView('login') }} type="button">Volver a iniciar sesión</button>
             </section>
           ) : view === 'password-recovery' ? (
-            <form onSubmit={requestPasswordReset} noValidate>
+            <form key="recovery" onSubmit={requestPasswordReset} noValidate>
               <label className="field-label" htmlFor="recovery-email">Correo institucional</label>
               <div className="input-shell"><Icon name="user" /><input autoComplete="email" disabled={isSubmitting} id="recovery-email" onChange={(event) => setRecoveryEmail(event.target.value)} placeholder="nombre@univalle.edu" type="email" value={recoveryEmail} /></div>
               <p className="registration-note">Si el correo tiene una cuenta activa, recibirás el enlace.</p>
@@ -794,7 +794,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
               <p aria-live="polite" className={message ? 'form-message is-visible' : 'form-message'}>{message}</p>
             </form>
           ) : view === 'password-reset' ? (
-            <form onSubmit={resetPassword} noValidate>
+            <form key="reset" onSubmit={resetPassword} noValidate>
               <label className="field-label" htmlFor="new-password">Nueva contraseña</label>
               <div className="input-shell"><Icon name="lock" /><input autoComplete="new-password" disabled={isSubmitting} id="new-password" onChange={(event) => setNewPassword(event.target.value)} placeholder="Mínimo 8 caracteres" type={showResetPassword ? 'text' : 'password'} value={newPassword} /><button aria-label={showResetPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} className="icon-button" onClick={() => setShowResetPassword((visible) => !visible)} type="button"><Icon name={showResetPassword ? 'eyeOff' : 'eye'} /></button></div>
               <label className="field-label" htmlFor="new-password-confirmation">Confirmar nueva contraseña</label>
@@ -804,7 +804,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
               <p aria-live="polite" className={message ? 'form-message is-visible' : 'form-message'}>{message}</p>
             </form>
           ) : view === 'signup' ? (
-            <form onSubmit={handleRegister} noValidate>
+            <form key="signup" onSubmit={handleRegister} noValidate>
               <label className="field-label" htmlFor="first-name">Nombres</label>
               <div className="input-shell"><Icon name="user" /><input autoComplete="given-name" disabled={isSubmitting} id="first-name" onChange={(event) => setFirstName(event.target.value)} type="text" value={firstName} /></div>
               <label className="field-label" htmlFor="last-name">Apellidos</label>
@@ -821,7 +821,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
               <button className="text-button" disabled={isSubmitting} onClick={() => { resetRegistration(); setMessage(''); setView('login') }} type="button">Ya tengo una cuenta</button>
               <p aria-live="polite" className={message ? 'form-message is-visible' : 'form-message'}>{message}</p>
             </form>
-          ) : <form onSubmit={handleSubmit} noValidate>
+          ) : <form key="login" onSubmit={handleSubmit} noValidate>
               <label className="field-label" htmlFor="identifier">Correo institucional</label>
               <div className="input-shell"><Icon name="user" /><input autoComplete="username" disabled={isSubmitting} id="identifier" name="identifier" onChange={(event) => setIdentifier(event.target.value)} placeholder="nombre@univalle.edu" type="email" value={identifier} /></div>
               <div className="password-heading"><label className="field-label" htmlFor="password">Contraseña</label><button className="text-button" onClick={() => { setRecoveryEmail(identifier.trim()); setMessage(''); setView('password-recovery') }} type="button">¿Olvidaste tu contraseña?</button></div>
@@ -1526,7 +1526,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
 
     <section className="student-content">
       <header className="student-header tutor-header"><div className="mobile-student-brand"><BrandLogo /></div>{sessionActions}</header>
-      <div className="student-main tutor-main">
+      <div className="student-main tutor-main" key={view}>
         <div className="student-title-row tutor-title"><div><h1>{heading}</h1></div></div>
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
 
@@ -1717,7 +1717,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
 
     <section className="student-content">
       <header className="student-header tutor-header"><div className="mobile-student-brand"><BrandLogo /></div>{sessionActions}</header>
-      <div className="student-main reviewer-main">
+      <div className="student-main reviewer-main" key={selectedReview ? `review-${selectedReview.id}` : view}>
         <div className="student-title-row tutor-title"><div><h1>{heading}</h1></div></div>
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
 
@@ -2502,7 +2502,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
 
     <section className="student-content">
       <header className="student-header"><div className="mobile-student-brand"><BrandLogo /></div>{sessionActions}</header>
-      <div className="student-main admin-main">
+      <div className="student-main admin-main" key={isDefenseView ? 'defenses' : view}>
         <div className="student-title-row admin-title"><div><h1>{heading}</h1></div>{view === 'projects' && <button className="primary-button admin-title-action" onClick={() => void openProjectCreate()} type="button"><Icon name="plus" />Nuevo proyecto</button>}{view === 'users' && <button className="primary-button admin-title-action" onClick={() => { setMessage(''); setEditingUser(null) }} type="button"><Icon name="plus" />Nuevo usuario</button>}</div>
 
         {view === 'registration-requests' || view === 'settings' ? null : view === 'new-teachers' ? null : isDefenseView ? null : view !== 'users' ? <section className="admin-stats"><div><small>Proyectos registrados</small><strong>{data.summary.total}</strong></div><div className={data.summary.pendingReviewStarts > 0 ? 'requires-attention' : ''}><small>Por iniciar</small><strong>{data.summary.pendingReviewStarts}</strong></div><div><small>En revisión</small><strong>{data.summary.inReview}</strong></div><div><small>Observados</small><strong>{data.summary.observed}</strong></div></section> : <section className="admin-stats admin-user-stats"><div><small>Usuarios registrados</small><strong>{usersData?.summary.total ?? '—'}</strong><span>Hasta 250 resultados por consulta.</span></div><div><small>Accesos activos</small><strong>{usersData?.summary.active ?? '—'}</strong></div><div><small>Estudiantes</small><strong>{usersData?.summary.students ?? '—'}</strong></div><div><small>Docentes</small><strong>{usersData?.summary.staff ?? '—'}</strong></div></section>}
