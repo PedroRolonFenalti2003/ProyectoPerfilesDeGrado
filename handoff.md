@@ -5,7 +5,7 @@
 **Proyecto:** STIT — Seguimiento de Titulación (Univalle)
 **Repositorio:** https://github.com/PedroRolonGh2003/ProyectoPerfilesDeGrado
 **Última actualización:** 2026-11-20 · rama `BranchPedro` → `main` · sesión: configuración de correo + aprobación de registros
-**Estado general:** en producción (Vercel despliega `main` automáticamente)
+**Estado general:** en producción (deploy manual a Vercel del mismo commit que `main`)
 
 ## 1. Resumen (5 líneas máximo)
 Sistema de gestión de titulación: perfil (Formulario 1), tutoría, rondas de revisión, defensas privada/pública y cierre.
@@ -16,7 +16,7 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 ## 2. Stack y arquitectura vigente
 - Lenguaje / framework: React + Vite (`src/App.tsx`), Express 5 (`server/index.js`), TypeScript en el front.
 - Base de datos: PostgreSQL en Neon, esquema `titulacion`. Conexión en `server/database-config.mjs` (`DATABASE_URL` o `DB_*`).
-- Infraestructura y despliegue: Vercel vía integración de GitHub. Push a `main` = Production; otras ramas = Preview. Una sola función serverless `api/[...path].js`. Cron diario `/api/cron/review-reminders` (12:00 UTC, `CRON_SECRET`).
+- Infraestructura y despliegue: Vercel (cuenta `pedrofenalti2003-2199`, equipo `SeguimientoProyectosTitulacion`, proyecto `proyecto-perfiles-de-grado`). La integración GitHub→Vercel NO recibe eventos (cuenta GitHub `PedroRolonGh2003` marcada/flagged; ticket de reinstauración enviado 2026-11-20). Flujo vigente: push a `main` para el equipo y deploy manual a Production con `vercel deploy --prod` desde `git archive <commit>` (copia limpia, sin untracked ni `.env`), siempre del mismo commit que `main`. GitHub Actions descartado: el token de `gh` no tiene scope `workflow` y la cuenta marcada no puede autorizar apps. Una sola función serverless `api/[...path].js` (`maxDuration` 60). Cron diario `/api/cron/review-reminders` (12:00 UTC, `CRON_SECRET`).
 - Decisiones de arquitectura: no hay `docs/adr/`. Migraciones: SQL sueltos en `database/` aplicados a mano, más DDL idempotente en `ensureRegistrationSchema()` al arrancar.
 
 ## 3. Cómo correr y probar
@@ -72,7 +72,7 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 - Seeds con contraseñas demo fijas; sin CI; rama `dev` desfasada de `main`.
 - El `.env` local usa Neon producción: los QA locales escriben en la base real (`qa:admin-settings` cambia unos segundos la config real de correo y la restaura).
 - Cola de correos: entrega at-least-once (posible duplicado si la función se corta entre envío y UPDATE).
-- Push a `main` no disparó deploy automático en Vercel (2026-11-20); revisar la app de Vercel en GitHub.
+- Push a `main` no dispara deploy en Vercel por la cuenta GitHub marcada; hasta que GitHub la reinstaure, cada cambio requiere deploy manual. Secretos `VERCEL_ORG_ID`/`VERCEL_PROJECT_ID` quedaron creados en el repo (inofensivos; sin uso).
 
 ## 8. Próximo paso exacto
 Decidir con el usuario el orden para atacar los riesgos de la sección 7 (sugerido: mover el DDL de arranque a migraciones versionadas).
