@@ -3052,9 +3052,7 @@ app.post('/api/admin/projects', requireAdministrator, upload.single('profile'), 
     const extension = path.extname(request.file.originalname).toLowerCase()
     const filename = `${crypto.randomUUID()}${extension}`
     const relativePath = path.posix.join('uploads', 'proyectos', createdProject.id, filename)
-    savedFilePath = path.join(process.cwd(), ...relativePath.split('/'))
-    await mkdir(path.dirname(savedFilePath), { recursive: true })
-    await writeFile(savedFilePath, request.file.buffer, { flag: 'wx' })
+    savedFilePath = await saveLocalDocumentCopy(relativePath, createdProject.id, request.file.buffer)
     const document = await databaseClient.query(
       `INSERT INTO titulacion.documentos (proyecto_id, fase_id, nombre, tipo_documento, creado_por_usuario_id)
        VALUES ($1, $2, $3, 'PERFIL_PROYECTO', $4)
@@ -3063,8 +3061,8 @@ app.post('/api/admin/projects', requireAdministrator, upload.single('profile'), 
     )
     await databaseClient.query(
       `INSERT INTO titulacion.versiones_documento
-        (documento_id, numero_version, nombre_archivo, ruta_archivo, mime_type, tamano_bytes, hash_archivo, subido_por_usuario_id, comentario_entrega)
-       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)`,
+        (documento_id, numero_version, nombre_archivo, ruta_archivo, mime_type, tamano_bytes, hash_archivo, subido_por_usuario_id, comentario_entrega, contenido_archivo)
+       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         document.rows[0].id,
         versionedDocumentFilename(title, 1, request.file.originalname),
@@ -3074,6 +3072,7 @@ app.post('/api/admin/projects', requireAdministrator, upload.single('profile'), 
         crypto.createHash('sha256').update(request.file.buffer).digest('hex'),
         request.session.usuario_id,
         'Perfil inicial registrado por Administración.',
+        request.file.buffer,
       ],
     )
     await databaseClient.query(
@@ -4584,7 +4583,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
       })
     }
     await databaseClient.query('COMMIT')
-    return response.json({ message: decision === 'APROBADO' ? (isPublicDefense ? 'Documento aprobado para defensa pública.' : isPrivateDefense ? 'Documento aprobado para defensa privada; se habilitó el documento final.' : 'Perfil aprobado; se habilitó el documento para defensa privada.') : 'Documento devuelto al estudiante con observaciones.' })
+    return response.json({ message: hasObservations ? 'Evaluación registrada. La ronda se cerró con observaciones y el documento fue devuelto al estudiante.' : (isPublicDefense ? 'Documento aprobado para defensa pública.' : isPrivateDefense ? 'Documento aprobado para defensa privada; se habilitó el documento final.' : 'Perfil aprobado; se habilitó el documento para defensa privada.') })
   } catch (error) { if (databaseClient) await databaseClient.query('ROLLBACK').catch(() => undefined); return next(error) } finally { databaseClient?.release() }
 })
 
@@ -4916,7 +4915,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
     )
 
     const roundReviews = await databaseClient.query(
-      `SELECT decision FROM titulacion.revisiones WHERE ronda_revision_id = $1 FOR UPDATE`,
+      `SELECT r.decision, ap.tipo FROM titulacion.revisiones r JOIN titulacion.asignaciones_proyecto ap ON ap.id = r.asignacion_proyecto_id WHERE r.ronda_revision_id = $1 FOR UPDATE OF r`,
       [review.round_id],
     )
     const roundCompleted = roundReviews.rows.length > 0 && roundReviews.rows.every((item) => item.decision !== 'PENDIENTE')
@@ -5024,7 +5023,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
             : roundResult === 'private-defense-approved'
               ? 'Dictamen registrado. La ronda se cerró y se habilitó el documento para defensa pública.'
               : 'Dictamen registrado. La ronda se cerró y se habilitó el documento para defensa privada.'
-        : 'Dictamen registrado. La ronda se cerrará cuando el segundo revisor emita su dictamen.',
+        : `Dictamen registrado. La ronda se cerrará cuando emita su dictamen ${[roundReviews.rows.some((item) => item.decision === 'PENDIENTE' && item.tipo === 'TUTOR') && 'el tutor', roundReviews.rows.some((item) => item.decision === 'PENDIENTE' && item.tipo !== 'TUTOR') && 'el otro revisor'].filter(Boolean).join(' y ')}.`,
       roundCompleted,
       roundResult,
     })
@@ -5525,13 +5524,19 @@ app.post('/api/student/projects/:projectId/tutor-proposal', requireStudent, asyn
   }
 })
 
+// Un documento aprobado queda cerrado cuando el proyecto ya está en una fase posterior a la suya.
+function documentSuperseded(document) {
+  const laterPhases = document.tipo_documento === 'PERFIL_PROYECTO' ? ['DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO', 'CIERRE'] : document.tipo_documento === 'DOCUMENTO_PRIVADO' ? ['DOCUMENTO_PUBLICO', 'CIERRE'] : ['CIERRE']
+  return laterPhases.includes(document.proyecto_fase_codigo)
+}
+
 app.get('/api/documents', requireStudent, async (request, response, next) => {
   try {
     const { session } = request
     const [documents, versions, observations] = await Promise.all([
       pool.query(
         `SELECT d.id, d.proyecto_id, d.nombre, d.tipo_documento, d.creado_en,
-                p.codigo_seguimiento, f.codigo AS fase_codigo, f.nombre AS fase_nombre,
+                p.codigo_seguimiento, f.codigo AS fase_codigo, f.nombre AS fase_nombre, pf.codigo AS proyecto_fase_codigo,
                 ep.nombre AS estado_nombre, ep.permite_edicion_estudiante,
                 latest.id AS latest_version_id, latest.numero_version AS latest_numero_version,
                 latest.nombre_archivo AS latest_nombre_archivo, latest.mime_type AS latest_mime_type,
@@ -5546,6 +5551,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
          JOIN titulacion.proyectos p ON p.id = d.proyecto_id
          JOIN titulacion.proyecto_estudiantes pe ON pe.proyecto_id = p.id AND pe.estudiante_id = $1 AND pe.activo
          JOIN titulacion.fases f ON f.id = d.fase_id
+         JOIN titulacion.fases pf ON pf.id = p.fase_actual_id
          JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
          LEFT JOIN LATERAL (
            SELECT id, numero_version, nombre_archivo, mime_type, tamano_bytes, subida_en
@@ -5631,8 +5637,8 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
         status: document.estado_nombre,
         reviewInProgress: document.revision_en_curso,
         canUploadVersion: !document.revision_en_curso && document.permite_edicion_estudiante && (
-          (document.tipo_documento === 'PERFIL_PROYECTO' && document.fase_codigo === 'REGISTRO')
-          || (document.tipo_documento === 'DOCUMENTO_PRIVADO' && document.fase_codigo === 'DOCUMENTO_PRIVADO')
+          (document.tipo_documento === 'PERFIL_PROYECTO' && document.fase_codigo === 'REGISTRO' && !documentSuperseded(document))
+          || (document.tipo_documento === 'DOCUMENTO_PRIVADO' && document.fase_codigo === 'DOCUMENTO_PRIVADO' && !documentSuperseded(document))
           || (document.tipo_documento === 'DOCUMENTO_PUBLICO' && document.fase_codigo === 'DOCUMENTO_PUBLICO')
         ),
         createdAt: document.creado_en,
@@ -5698,12 +5704,13 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
     databaseClient = await pool.connect()
     await databaseClient.query('BEGIN')
     const document = await databaseClient.query(
-      `SELECT d.id, d.proyecto_id, d.nombre, d.tipo_documento, f.codigo AS fase_codigo,
+      `SELECT d.id, d.proyecto_id, d.nombre, d.tipo_documento, f.codigo AS fase_codigo, pf.codigo AS proyecto_fase_codigo,
               ep.permite_edicion_estudiante
        FROM titulacion.documentos d
        JOIN titulacion.proyectos p ON p.id = d.proyecto_id
        JOIN titulacion.proyecto_estudiantes pe ON pe.proyecto_id = p.id AND pe.estudiante_id = $1 AND pe.activo
        JOIN titulacion.fases f ON f.id = d.fase_id
+       JOIN titulacion.fases pf ON pf.id = p.fase_actual_id
        JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
        WHERE d.id = $2 AND d.activo
        FOR UPDATE OF d`,
@@ -5721,6 +5728,10 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
     const canUploadSelectedDocument = (selected.tipo_documento === 'PERFIL_PROYECTO' && selected.fase_codigo === 'REGISTRO')
       || (selected.tipo_documento === 'DOCUMENTO_PRIVADO' && selected.fase_codigo === 'DOCUMENTO_PRIVADO')
       || (selected.tipo_documento === 'DOCUMENTO_PUBLICO' && selected.fase_codigo === 'DOCUMENTO_PUBLICO')
+    if (documentSuperseded(selected)) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ message: 'Este documento ya fue aprobado; el proyecto avanzó a una fase posterior y no admite nuevas versiones.' })
+    }
     if (!canUploadSelectedDocument) {
       await databaseClient.query('ROLLBACK')
       return response.status(422).json({ message: 'Este documento no puede recibir una nueva versión en la fase actual.' })
@@ -5943,6 +5954,10 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
     if (participants.length === 0 || !validPrograms.includes(program) || !address || !contactEmail.includes('@') || !title || !description || !scope || !generalObjective || !managementId || !modalityId || !isUuid(tutorId) || cleanObjectives.length === 0) {
       return response.status(422).json({ message: 'Completa los campos obligatorios y selecciona un tutor disponible de la lista.' })
     }
+    // Mismos mínimos que los CHECK de titulacion.proyectos (titulo>=10, objetivo>=10, descripcion>=20).
+    if (title.length < 10) return response.status(422).json({ message: 'El posible título debe tener al menos 10 caracteres.' })
+    if (generalObjective.length < 10) return response.status(422).json({ message: 'El objetivo general debe tener al menos 10 caracteres.' })
+    if (description.length < 20 || scope.length < 20) return response.status(422).json({ message: 'El alcance del trabajo de grado debe tener al menos 20 caracteres.' })
 
     if (!isWordDocument(profileFile)) {
       return response.status(422).json({ message: 'Adjunta el perfil del proyecto en formato Word (.doc o .docx).' })

@@ -905,7 +905,7 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
     { code: 'DOCUMENTO_PUBLICO', label: 'Defensa pública', detail: 'Documento final' },
     { code: 'CIERRE', label: 'Cierre', detail: 'Titulación' },
   ]
-  const activePhase = phases.findIndex((phase) => phase.code === project.phaseCode)
+  const activePhase = project.statusCode === 'FINALIZADO' ? phases.length : phases.findIndex((phase) => phase.code === project.phaseCode)
   return (
     <>
       <section className={`student-callout project-status-callout is-${status.tone}`}><Icon name="check" /><div><span className="project-status-badge">{status.label}</span><strong>{status.label}</strong><p>{message || status.message}{pending.length > 0 ? ` Falta: ${pending.join(', ')}.` : ''}{defensePending ? ` ${defensePending}` : ''}</p></div></section>
@@ -931,7 +931,10 @@ function StudentForm({ data, onLogout, onRegistered, onDocuments, onHome, sessio
   const [managementId, setManagementId] = useState('')
   const [modalityId, setModalityId] = useState('')
   const [tutorId, setTutorId] = useState('')
-  const [program, setProgram] = useState('')
+  const [program, setProgram] = useState(() => {
+    const career = data.user.career.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    return career.includes('sistemas') ? 'Ingenieria de Sistemas Informaticos' : career.includes('video') ? 'Tecnico Superior en Desarrollo de Video Juegos' : ''
+  })
   const [participants, setParticipants] = useState(data.user.fullName)
   const [address, setAddress] = useState('')
   const [landline, setLandline] = useState('')
@@ -968,8 +971,17 @@ function StudentForm({ data, onLogout, onRegistered, onDocuments, onHome, sessio
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const filledObjectives = specificObjectives.filter((objective) => objective.trim())
-    if (!participants.trim() || !program || !address.trim() || !contactEmail.includes('@') || !title.trim() || !scope.trim() || !generalObjective.trim() || !managementId || !modalityId || filledObjectives.length === 0 || !profileFile || !tutorId) {
-      setMessage('Completa los campos obligatorios y selecciona un tutor de la lista.')
+    const missing = [
+      !participants.trim() && 'participantes', !program && 'carrera', !address.trim() && 'domicilio', !contactEmail.includes('@') && 'correo de contacto válido',
+      !title.trim() && 'posible título', !generalObjective.trim() && 'objetivo general', filledObjectives.length === 0 && 'al menos un objetivo específico',
+      !scope.trim() && 'alcance del trabajo de grado', !managementId && 'gestión', !modalityId && 'modalidad', !profileFile && 'perfil (Word)', !tutorId && 'tutor (selecciónalo de la lista)',
+    ].filter(Boolean)
+    if (missing.length > 0 || !profileFile || !tutorId) {
+      setMessage(`Completa los campos obligatorios: ${missing.join(', ')}.`)
+      return
+    }
+    if (title.trim().length < 10 || generalObjective.trim().length < 10 || scope.trim().length < 20) {
+      setMessage(scope.trim().length < 20 ? 'El alcance del trabajo de grado debe tener al menos 20 caracteres.' : 'El título y el objetivo general deben tener al menos 10 caracteres.')
       return
     }
 
@@ -1029,7 +1041,7 @@ function StudentForm({ data, onLogout, onRegistered, onDocuments, onHome, sessio
         <header className="student-header"><div className="mobile-student-brand"><BrandLogo /><strong>UNIVALLE</strong></div>{sessionActions}</header>
         <div className="student-main">
           <div className="breadcrumb">Inicio <span>/</span> Mi proyecto <span>/</span> Formulario 1</div>
-          <div className="student-title-row"><div><p className="eyebrow">Fase 1 · Perfil</p><h1>{data.project ? 'Mi proyecto' : 'Registra tu proyecto'}</h1><p>{data.project ? 'Consulta la información registrada y el estado actual de tu proceso.' : 'Completa el Formulario 1 con la información inicial de tu propuesta de titulación.'}</p></div>{!data.project && <div className="form-progress"><span>Progreso del formulario</span><strong>0%</strong><div><i /></div></div>}</div>
+          <div className="student-title-row"><div><p className="eyebrow">{data.project ? `Fase ${Math.max(1, ['REGISTRO', 'REVISION_PERFIL', 'DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO', 'CIERRE'].indexOf(data.project.phaseCode ?? '') + 1)} · ${data.project.phase}` : 'Fase 1 · Perfil'}</p><h1>{data.project ? 'Mi proyecto' : 'Registra tu proyecto'}</h1><p>{data.project ? 'Consulta la información registrada y el estado actual de tu proceso.' : 'Completa el Formulario 1 con la información inicial de tu propuesta de titulación.'}</p></div>{!data.project && <div className="form-progress"><span>Progreso del formulario</span><strong>0%</strong><div><i /></div></div>}</div>
 
           {data.project ? <ExistingProject message={message} project={data.project} rejectionReasons={data.rejectionReasons} reviewProgress={data.reviewProgress} /> : (
             <>
@@ -1058,8 +1070,8 @@ function StudentForm({ data, onLogout, onRegistered, onDocuments, onHome, sessio
                   </div>
                   <label className="form-field"><span>Posible título del trabajo <b>*</b></span><input disabled={isSubmitting} onChange={(event) => setTitle(event.target.value)} placeholder="Ej.: Sistema web para el seguimiento de procesos de titulación" value={title} /></label>
                   <label className="form-field"><span>Objetivo general <b>*</b></span><textarea disabled={isSubmitting} onChange={(event) => setGeneralObjective(event.target.value)} placeholder="Describe el resultado principal que deseas alcanzar con el proyecto." rows={3} value={generalObjective} /></label>
-                  <div className="objectives-area"><div className="objective-label"><span>Objetivos específicos</span><small>Incluye las acciones concretas que permitirán alcanzar el objetivo general.</small></div>{specificObjectives.map((objective, index) => <div className="objective-input" key={`objective-${index}`}><span>{index + 1}</span><input aria-label={`Objetivo específico ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObjective(index, event.target.value)} placeholder={`Objetivo específico ${index + 1}`} value={objective} />{specificObjectives.length > 1 && <button aria-label={`Eliminar objetivo específico ${index + 1}`} disabled={isSubmitting} onClick={() => setSpecificObjectives((objectives) => objectives.filter((_, objectiveIndex) => objectiveIndex !== index))} type="button"><Icon name="trash" /></button>}</div>)}<button className="add-objective" disabled={isSubmitting} onClick={() => setSpecificObjectives((objectives) => [...objectives, ''])} type="button"><Icon name="plus" />Añadir objetivo específico</button></div>
-                  <label className="form-field"><span>Alcance del trabajo de grado <b>*</b></span><textarea disabled={isSubmitting} onChange={(event) => setScope(event.target.value)} placeholder="Delimita qué resolverá el proyecto, sus usuarios, entregables y límites." rows={4} value={scope} /></label>
+                  <div className="objectives-area"><div className="objective-label"><span>Objetivos específicos <b>*</b></span><small>Incluye las acciones concretas que permitirán alcanzar el objetivo general.</small></div>{specificObjectives.map((objective, index) => <div className="objective-input" key={`objective-${index}`}><span>{index + 1}</span><input aria-label={`Objetivo específico ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObjective(index, event.target.value)} placeholder={`Objetivo específico ${index + 1}`} value={objective} />{specificObjectives.length > 1 && <button aria-label={`Eliminar objetivo específico ${index + 1}`} disabled={isSubmitting} onClick={() => setSpecificObjectives((objectives) => objectives.filter((_, objectiveIndex) => objectiveIndex !== index))} type="button"><Icon name="trash" /></button>}</div>)}<button className="add-objective" disabled={isSubmitting} onClick={() => setSpecificObjectives((objectives) => [...objectives, ''])} type="button"><Icon name="plus" />Añadir objetivo específico</button></div>
+                  <label className="form-field"><span>Alcance del trabajo de grado <b>*</b></span><textarea disabled={isSubmitting} minLength={20} onChange={(event) => setScope(event.target.value)} placeholder="Delimita qué resolverá el proyecto, sus usuarios, entregables y límites." rows={4} value={scope} /><small>Mínimo 20 caracteres ({scope.trim().length}/20).</small></label>
                 </section>
 
                 <section className="form-section">
@@ -1109,6 +1121,12 @@ function reviewRoundDocumentLabel(type: AdminProjectDetail['rounds'][number]['do
   if (type === 'PERFIL_PROYECTO') return 'Perfil'
   if (type === 'DOCUMENTO_PRIVADO') return 'Documento privado'
   return 'Documento público'
+}
+
+function reviewDocumentLabel(type: string) {
+  if (type === 'DOCUMENTO_PRIVADO') return 'Documento para defensa privada'
+  if (type === 'DOCUMENTO_PUBLICO') return 'Documento final para defensa pública'
+  return 'Perfil'
 }
 
 function reviewerRoleLabel(type: string) {
@@ -1702,7 +1720,7 @@ function ReviewerPortal({ data, notifications, unreadCount, onNotificationClick,
       <ReviewProgress reviews={review.teamReviews} />
       <div className="tutor-project-meta"><span><Icon name="user" />{review.students}</span><span><Icon name="clipboard" />{review.modality}</span><span><Icon name="check" />{review.phase} · {review.status}</span></div>
       <DefenseScheduleStatus defenses={review.defenses} />
-      <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>Perfil asignado</small><a className="document-download reviewer-document-link" href={`/api/reviewer/documents/${review.profile.documentId}/download?version=${review.profile.versionId}`}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
+      <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small><a className="document-download reviewer-document-link" href={`/api/reviewer/documents/${review.profile.documentId}/download?version=${review.profile.versionId}`}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
       {review.decision !== 'PENDIENTE' && <div className={isObserved ? 'reviewer-result is-observed' : 'reviewer-result'}><strong>{isObserved ? `${review.observations.length} observación${review.observations.length === 1 ? '' : 'es'} registrada${review.observations.length === 1 ? '' : 's'}` : 'Dictamen emitido sin observaciones'}</strong>{review.generalComment && <p>{review.generalComment}</p>}</div>}
       {showAction && review.canSubmit && <div className="tutor-actions"><button className="primary-button" onClick={() => openReview(review)} type="button"><Icon name="clipboard" />{review.profile.type === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : review.profile.type === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Revisar perfil'}</button></div>}
     </article>
@@ -1723,7 +1741,7 @@ function ReviewerPortal({ data, notifications, unreadCount, onNotificationClick,
   const scheduleOnlyProjects = scheduleProjects.filter((project) => !reviewedProjectIds.has(project.projectId))
   const heading = selectedReview ? 'Emitir dictamen' : view === 'home' ? 'Inicio' : view === 'pending' ? 'Revisiones pendientes' : view === 'completed' ? 'Proyectos revisados' : view === 'defenses' ? 'Defensas' : 'Notificaciones'
   const copy = selectedReview
-    ? 'Revisa el perfil asignado y registra un dictamen definitivo para esta ronda.'
+    ? `Revisa el ${reviewDocumentLabel(selectedReview.profile.type).toLowerCase()} asignado y registra un dictamen definitivo para esta ronda.`
     : view === 'home'
       ? 'Organiza tus revisiones de perfil y mantente al tanto de las solicitudes pendientes.'
       : view === 'pending'
@@ -1760,9 +1778,9 @@ function ReviewerPortal({ data, notifications, unreadCount, onNotificationClick,
           <button className="text-button reviewer-back" onClick={closeReview} type="button">← Volver a revisiones pendientes</button>
           <div className="reviewer-workspace-heading"><div><span className="tutor-code">{selectedReview.code}</span><h2>{selectedReview.title}</h2><p>{selectedReview.description}</p></div><span className="reviewer-decision decision-pendiente">Ronda {selectedReview.roundNumber}</span></div>
           <section className="reviewer-project-context"><div><small>Estudiante(s)</small><strong>{selectedReview.students}</strong><span>{selectedReview.registrations}</span></div><div><small>Objetivo general</small><p>{selectedReview.generalObjective}</p></div><div><small>Revisión habilitada</small><strong>{formatDate(selectedReview.requestedAt)}</strong></div></section>
-          <section className="reviewer-document-panel"><div><Icon name="file" /><div><small>Documento para revisar</small><strong>{selectedReview.profile.filename}</strong><span>Versión {selectedReview.profile.version} subida el {formatDate(selectedReview.profile.uploadedAt)}</span></div></div><a className="primary-button" href={`/api/reviewer/documents/${selectedReview.profile.documentId}/download?version=${selectedReview.profile.versionId}`}><Icon name="download" />Descargar perfil</a></section>
+          <section className="reviewer-document-panel"><div><Icon name="file" /><div><small>Documento para revisar</small><strong>{selectedReview.profile.filename}</strong><span>Versión {selectedReview.profile.version} subida el {formatDate(selectedReview.profile.uploadedAt)}</span></div></div><a className="primary-button" href={`/api/reviewer/documents/${selectedReview.profile.documentId}/download?version=${selectedReview.profile.versionId}`}><Icon name="download" />Descargar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</a></section>
           <section className="reviewer-form-card review-matrix-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>{selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? 'FORMULARIO 3' : 'FORMULARIO 2'}</p><h2>{selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? 'Revisión antes de defensa privada' : 'Formato, forma y fondo'}</h2></div></div><p>Completa los criterios establecidos antes de emitir tu dictamen.</p>{selectedReview.profile.type !== 'DOCUMENTO_PRIVADO' && <section className="review-matrix"><h3>Formato y forma <b>*</b></h3>{formatCriteria.map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['SI', 'NO'] as const).map((value) => <label key={value}><input checked={formatRatings[code] === value} disabled={isSubmitting} name={`format-${code}`} onChange={() => setFormatRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value === 'SI' ? 'Sí' : 'No'}</label>)}</div></div>)}</section>}<section className="review-matrix"><h3>Observaciones de fondo <b>*</b></h3>{(selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? privateDefenseCriteria : backgroundCriteria).map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['MALO', 'REGULAR', 'BUENO'] as const).map((value) => <label key={value}><input checked={backgroundRatings[code] === value} disabled={isSubmitting} name={`background-${code}`} onChange={() => setBackgroundRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value[0]}{value.slice(1).toLowerCase()}</label>)}</div></div>)}</section></section>
-          <section className="reviewer-form-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>DICTAMEN DE REVISIÓN</p><h2>Registra tu evaluación</h2></div></div><p>Tu dictamen no podrá modificarse después de guardarlo. La ronda se cerrará cuando ambos revisores hayan respondido.</p><label className="form-field"><span>Comentario general</span><textarea disabled={isSubmitting} onChange={(event) => setGeneralComment(event.target.value)} placeholder="Resume los aspectos principales de tu revisión." rows={3} value={generalComment} /></label><div className="reviewer-observations"><div><strong>Observaciones puntuales</strong><small>Son obligatorias solo si devuelves el perfil.</small></div>{observationDrafts.map((observation, index) => <div className="reviewer-observation-row" key={index}><span>{index + 1}</span><textarea aria-label={`Observación ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObservation(index, event.target.value)} placeholder="Indica con claridad qué debe corregirse." rows={2} value={observation} />{observationDrafts.length > 1 && <button aria-label={`Eliminar observación ${index + 1}`} className="icon-button" disabled={isSubmitting} onClick={() => removeObservation(index)} type="button"><Icon name="trash" /></button>}</div>)}<button className="text-button" disabled={isSubmitting || observationDrafts.length >= 20} onClick={() => setObservationDrafts((current) => [...current, ''])} type="button"><Icon name="plus" />Añadir observación</button></div><div className="reviewer-decision-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => void submitDecision('APROBADO')} type="button"><Icon name="check" />Aprobar perfil</button><button className="primary-button reviewer-observe-button" disabled={isSubmitting} onClick={() => void submitDecision('OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : 'Devolver con observaciones'} <Icon name="arrow" /></button></div></section>
+          <section className="reviewer-form-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>DICTAMEN DE REVISIÓN</p><h2>Registra tu evaluación</h2></div></div><p>Tu dictamen no podrá modificarse después de guardarlo. La ronda se cerrará cuando ambos revisores hayan respondido.</p><label className="form-field"><span>Comentario general</span><textarea disabled={isSubmitting} onChange={(event) => setGeneralComment(event.target.value)} placeholder="Resume los aspectos principales de tu revisión." rows={3} value={generalComment} /></label><div className="reviewer-observations"><div><strong>Observaciones puntuales</strong><small>Son obligatorias solo si devuelves el documento.</small></div>{observationDrafts.map((observation, index) => <div className="reviewer-observation-row" key={index}><span>{index + 1}</span><textarea aria-label={`Observación ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObservation(index, event.target.value)} placeholder="Indica con claridad qué debe corregirse." rows={2} value={observation} />{observationDrafts.length > 1 && <button aria-label={`Eliminar observación ${index + 1}`} className="icon-button" disabled={isSubmitting} onClick={() => removeObservation(index)} type="button"><Icon name="trash" /></button>}</div>)}<button className="text-button" disabled={isSubmitting || observationDrafts.length >= 20} onClick={() => setObservationDrafts((current) => [...current, ''])} type="button"><Icon name="plus" />Añadir observación</button></div><div className="reviewer-decision-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => void submitDecision('APROBADO')} type="button"><Icon name="check" />Aprobar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</button><button className="primary-button reviewer-observe-button" disabled={isSubmitting} onClick={() => void submitDecision('OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : 'Devolver con observaciones'} <Icon name="arrow" /></button></div></section>
         </section>}
 
         {selectedReview?.profile.type === 'DOCUMENTO_PUBLICO' && <section className="reviewer-form-card public-defense-ratification"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>FORMULARIO 4</p><h2>Ratificación para defensa pública</h2></div></div><p>Habiéndose verificado las correcciones sugeridas en la defensa privada, indica si el postulante está facultado para ingresar a defensa pública.</p><div className="review-matrix"><h3>Ratificación <b>*</b></h3><div className="matrix-row"><span>Dictamen</span><div>{(['SI', 'NO', 'PARCIALMENTE'] as const).map((value) => <label key={value}><input checked={publicRatification === value} disabled={isSubmitting} name="reviewer-public-ratification" onChange={() => setPublicRatification(value)} type="radio" />{value === 'SI' ? 'Sí' : value === 'NO' ? 'No' : 'Parcialmente'}</label>)}</div></div></div><label className="form-field"><span>Observación de devolución</span><textarea disabled={isSubmitting} onChange={(event) => updateObservation(0, event.target.value)} placeholder="Obligatoria si marcas No o Parcialmente." rows={3} value={observationDrafts[0] ?? ''} /></label><button className="primary-button" disabled={isSubmitting} onClick={() => void submitDecision(publicRatification === 'SI' ? 'APROBADO' : 'OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : 'Guardar ratificación'} <Icon name="arrow" /></button></section>}
@@ -1789,6 +1807,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
   const [reviewer2Id, setReviewer2Id] = useState('')
   const [profileVersionId, setProfileVersionId] = useState('')
   const [cancelReason, setCancelReason] = useState('')
+  const [confirming, setConfirming] = useState<'close' | 'cancel' | null>(null)
   const [cancelDetail, setCancelDetail] = useState('')
 
   async function loadDetail() {
@@ -1858,8 +1877,8 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
     }
   }
 
-  async function cancelProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function cancelProject() {
+    setConfirming(null)
     setIsSubmitting(true)
     setMessage('')
     try {
@@ -1875,6 +1894,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
   }
 
   async function closeProject() {
+    setConfirming(null)
     setIsSubmitting(true)
     setMessage('')
     try {
@@ -1923,10 +1943,15 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
 
         <section className="admin-operation-card admin-round-history"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>SEGUIMIENTO</p><h2>Rondas de revisión</h2></div></div>{detail.rounds.length === 0 ? <p className="admin-empty-copy">Aún no se habilitó una ronda de revisión para el perfil.</p> : <div className="admin-round-list">{detail.rounds.map((round) => <article className={round.closedAt ? 'admin-round is-closed' : 'admin-round'} key={round.id}><div><strong>Ronda {round.number} · {reviewRoundDocumentLabel(round.documentType)} V{round.version}</strong><span>Habilitada: {formatDate(round.requestedAt)}</span></div><div className="admin-reviewers">{round.reviews.map((review) => <span key={review.id}><b>{review.assignmentType === 'TUTOR' ? 'T' : review.assignmentType === 'REVISOR_1' ? 'R1' : 'R2'}</b>{review.reviewer}: {review.decision}{review.openObservations > 0 ? ` · ${review.openObservations} observación(es)` : ''}</span>)}</div></article>)}</div>}</section>
 
-        {!isClosed && <section className="admin-operation-card admin-close-card"><div className="admin-operation-heading"><Icon name="check" /><div><p>CIERRE ACADÉMICO</p><h2>Cerrar proyecto</h2></div></div><p>{detail.closure.eligible ? `La ronda pública ${detail.closure.roundNumber ?? ''} fue aprobada por tutor, Revisor 1 y Revisor 2. El proyecto está listo para finalizar.` : detail.closure.reason}</p><button className="primary-button" disabled={isSubmitting || !detail.closure.eligible} onClick={() => void closeProject()} type="button">Cerrar proyecto</button></section>}
+        {!isClosed && <section className="admin-operation-card admin-close-card"><div className="admin-operation-heading"><Icon name="check" /><div><p>CIERRE ACADÉMICO</p><h2>Cerrar proyecto</h2></div></div><p>{detail.closure.eligible ? `La ronda pública ${detail.closure.roundNumber ?? ''} fue aprobada por tutor, Revisor 1 y Revisor 2. El proyecto está listo para finalizar.` : detail.closure.reason}</p><button className="primary-button" disabled={isSubmitting || !detail.closure.eligible} onClick={() => setConfirming('close')} type="button">Cerrar proyecto</button></section>}
 
-        {isFinalized ? <section className="admin-cancellation admin-finalization"><Icon name="check" /><div><h2>Proyecto finalizado</h2><p>La defensa pública fue aprobada y Administración cerró el proceso académico.</p><small>La línea de progreso quedó completada en la fase de cierre.</small></div></section> : isCancelled ? <section className="admin-cancellation"><Icon name="trash" /><div><h2>Proyecto anulado</h2><p><strong>{detail.cancellation?.reason}</strong> · {detail.cancellation?.detail}</p><small>{detail.cancellation?.cancelledAt && formatDate(detail.cancellation.cancelledAt)}</small></div></section> : <div className="admin-operation-grid admin-secondary-grid admin-cancel-only"><form className="admin-operation-card admin-cancel-card" onSubmit={(event) => void cancelProject(event)}><div className="admin-operation-heading"><Icon name="trash" /><div><p>ACCIÓN CONTROLADA</p><h2>Anular proyecto</h2></div></div><p>Esta acción cierra asignaciones y rondas abiertas, y conserva el registro de anulación.</p><label className="form-field"><span>Motivo <b>*</b></span><input disabled={isSubmitting} onChange={(event) => setCancelReason(event.target.value)} placeholder="Ej.: Abandono del proyecto" value={cancelReason} /></label><label className="form-field"><span>Detalle <b>*</b></span><textarea disabled={isSubmitting} onChange={(event) => setCancelDetail(event.target.value)} placeholder="Explica la situación para el historial académico." rows={3} value={cancelDetail} /></label><button className="danger-button" disabled={isSubmitting} type="submit">Anular proyecto</button></form></div>}
+        {isFinalized ? <section className="admin-cancellation admin-finalization"><Icon name="check" /><div><h2>Proyecto finalizado</h2><p>La defensa pública fue aprobada y Administración cerró el proceso académico.</p><small>La línea de progreso quedó completada en la fase de cierre.</small></div></section> : isCancelled ? <section className="admin-cancellation"><Icon name="trash" /><div><h2>Proyecto anulado</h2><p><strong>{detail.cancellation?.reason}</strong> · {detail.cancellation?.detail}</p><small>{detail.cancellation?.cancelledAt && formatDate(detail.cancellation.cancelledAt)}</small></div></section> : <div className="admin-operation-grid admin-secondary-grid admin-cancel-only"><form className="admin-operation-card admin-cancel-card" onSubmit={(event) => { event.preventDefault(); if (cancelReason.trim().length < 5 || cancelDetail.trim().length < 10) { setMessage('Indica un motivo (mínimo 5 caracteres) y un detalle de al menos 10 caracteres para anular el proyecto.'); return } setConfirming('cancel') }}><div className="admin-operation-heading"><Icon name="trash" /><div><p>ACCIÓN CONTROLADA</p><h2>Anular proyecto</h2></div></div><p>Esta acción cierra asignaciones y rondas abiertas, y conserva el registro de anulación.</p><label className="form-field"><span>Motivo <b>*</b></span><input disabled={isSubmitting} onChange={(event) => setCancelReason(event.target.value)} placeholder="Ej.: Abandono del proyecto" value={cancelReason} /></label><label className="form-field"><span>Detalle <b>*</b></span><textarea disabled={isSubmitting} onChange={(event) => setCancelDetail(event.target.value)} placeholder="Explica la situación para el historial académico." rows={3} value={cancelDetail} /></label><button className="danger-button" disabled={isSubmitting} type="submit">Anular proyecto</button></form></div>}
       </>}
+      {confirming && <Modal className="notification-history-dialog" label={confirming === 'close' ? 'Confirmar cierre' : 'Confirmar anulación'} onClose={() => setConfirming(null)}>
+        <h2>{confirming === 'close' ? 'Cerrar proyecto' : 'Anular proyecto'}</h2>
+        <p>{confirming === 'close' ? 'Se finalizará el proceso de titulación de este proyecto. Esta acción no se puede deshacer.' : 'Se cerrarán las asignaciones y rondas abiertas del proyecto. Esta acción no se puede deshacer.'}</p>
+        <div className="tutor-actions"><button className="secondary-button" onClick={() => setConfirming(null)} type="button">Cancelar</button><button className="danger-button" onClick={() => void (confirming === 'close' ? closeProject() : cancelProject())} type="button">{confirming === 'close' ? 'Cerrar proyecto' : 'Anular proyecto'}</button></div>
+      </Modal>}
     </div></section>
   </main>
 }

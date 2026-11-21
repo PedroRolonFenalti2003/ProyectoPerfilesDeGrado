@@ -1,7 +1,7 @@
 {
   "framework": "vite",
   "functions": {
-    "api/[...path].js": { "includeFiles": "database/20261023_pwa_sessions.sql", "maxDuration": 60 }
+    "api/[...path].js": { "includeFiles": "database/{20261023_pwa_sessions,20261027_retirar_rol_director_carrera}.sql", "maxDuration": 60 }
   },
   "headers": [
     {

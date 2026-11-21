@@ -16,6 +16,8 @@ const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`
 const password = 'AdminOperationsQA-2026'
 const accounts = {}
 let projectId = ''
+let adminCreatedProjectId = ''
+let catalogIds = {}
 let profileDocumentId = ''
 let profileVersionId = ''
 let adminCookie = ''
@@ -48,7 +50,7 @@ async function createAccount(client, { key, firstName, lastName, roleCode, profi
       `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, registro_universitario, activo)
        VALUES ($1, $2, $3, true)
        RETURNING id`,
-      [user.rows[0].id, profile.careerId, `QA-ADMIN-OPS-${suffix}`],
+      [user.rows[0].id, profile.careerId, `QA-AO-${key === 'student2' ? 2 : 1}-${suffix}`],
     )
     accounts[key].studentId = student.rows[0].id
   }
@@ -79,6 +81,8 @@ async function setup() {
     assert.ok(Object.values(values).every(Boolean), 'Faltan catálogos para QA de operaciones administrativas')
     await createAccount(client, { key: 'admin', firstName: 'QA', lastName: 'Administración Operativa', roleCode: 'ADMINISTRADOR', profile: { kind: 'none' } })
     await createAccount(client, { key: 'student', firstName: 'QA', lastName: 'Estudiante Operativo', roleCode: 'ESTUDIANTE', profile: { kind: 'student', careerId: values.career_id } })
+    await createAccount(client, { key: 'student2', firstName: 'QA', lastName: 'Estudiante Alta Admin', roleCode: 'ESTUDIANTE', profile: { kind: 'student', careerId: values.career_id } })
+    catalogIds = { managementId: values.management_id, modalityId: values.modality_id }
     await createAccount(client, { key: 'tutor', firstName: 'QA', lastName: 'Tutor Operativo', roleCode: 'TUTOR', profile: { kind: 'teacher', careerId: values.career_id } })
     await createAccount(client, { key: 'replacementTutor', firstName: 'QA', lastName: 'Tutor Reemplazo', roleCode: 'TUTOR', profile: { kind: 'teacher', careerId: values.career_id } })
     await createAccount(client, { key: 'reviewer1', firstName: 'QA', lastName: 'Revisor Uno', roleCode: 'REVISOR', profile: { kind: 'teacher', careerId: values.career_id } })
@@ -123,6 +127,15 @@ async function cleanup() {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
+    if (adminCreatedProjectId) {
+      await client.query('DELETE FROM titulacion.auditoria WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.historial_estados WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.notificaciones WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.documentos WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.objetivos_especificos WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.proyecto_estudiantes WHERE proyecto_id = $1', [adminCreatedProjectId])
+      await client.query('DELETE FROM titulacion.proyectos WHERE id = $1', [adminCreatedProjectId])
+    }
     if (projectId) {
       await client.query('DELETE FROM titulacion.auditoria WHERE proyecto_id = $1', [projectId])
       await client.query(`DELETE FROM titulacion.observaciones WHERE revision_id IN (SELECT r.id FROM titulacion.revisiones r JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = $1)`, [projectId])
@@ -340,6 +353,34 @@ try {
     [projectId],
   )
   assert.deepEqual(cancelled.rows[0], { codigo: 'ANULADO', active_assignments: 0, open_rounds: 0, cancellations: 1 }, 'La anulación no cerró correctamente el flujo')
+  // Registro estudiantil con alcance corto: debe ser 422 (validación), no 500 por ck_proyectos_descripcion.
+  const shortForm = new FormData()
+  for (const [key, value] of Object.entries({ managementId: catalogIds.managementId, modalityId: catalogIds.modalityId, program: 'Ingenieria de Sistemas Informaticos', participants: 'QA', address: 'QA', contactEmail: 'qa@univalle.edu', scope: 'corto', description: 'corto', tutorId: accounts.tutor.teacherId, title: 'Titulo QA suficientemente largo', generalObjective: 'Objetivo QA suficientemente largo', objectives: JSON.stringify(['Objetivo uno']) })) shortForm.set(key, value)
+  shortForm.set('profile', new Blob([Buffer.from([0x50, 0x4b, 0x03, 0x04])], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'perfil.docx')
+  const shortResponse = await expect(await fetch(`${apiUrl}/api/projects`, { method: 'POST', headers: { Cookie: studentCookie }, body: shortForm }), 422, 'Alcance menor a 20 caracteres')
+  assert.match((await shortResponse.json()).message, /al menos 20 caracteres/)
+  // Alta de proyecto por Administración: el archivo debe quedar en la base (bytea), no en disco.
+  const fileBytes = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(`QA-admin-alta-${suffix}`)])
+  const form = new FormData()
+  form.set('studentId', accounts.student2.studentId)
+  form.set('managementId', catalogIds.managementId)
+  form.set('modalityId', catalogIds.modalityId)
+  form.set('title', `Proyecto QA alta administrativa ${suffix}`)
+  form.set('description', 'Proyecto temporal para comprobar que el archivo se guarda en la base de datos.')
+  form.set('generalObjective', 'Verificar el almacenamiento del perfil en Neon.')
+  form.set('objectives', JSON.stringify(['Comprobar el contenido almacenado del archivo.']))
+  form.set('profile', new Blob([fileBytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'perfil-qa-alta.docx')
+  const created = await expect(await fetch(`${apiUrl}/api/admin/projects`, { method: 'POST', headers: { Cookie: adminCookie }, body: form }), 201, 'Alta de proyecto por Administración con archivo')
+  adminCreatedProjectId = (await created.json()).project.id
+  const stored = await pool.query(
+    `SELECT d.id AS document_id, vd.contenido_archivo
+     FROM titulacion.documentos d JOIN titulacion.versiones_documento vd ON vd.documento_id = d.id
+     WHERE d.proyecto_id = $1`,
+    [adminCreatedProjectId],
+  )
+  assert.ok(stored.rows[0]?.contenido_archivo, 'contenido_archivo debe ser NOT NULL tras el alta administrativa')
+  const downloaded = await expect(await fetch(`${apiUrl}/api/admin/documents/${stored.rows[0].document_id}/download`, { headers: { Cookie: adminCookie } }), 200, 'Descarga administrativa del archivo guardado en la base')
+  assert.ok(Buffer.from(await downloaded.arrayBuffer()).equals(fileBytes), 'La descarga no devuelve los mismos bytes subidos')
   console.log('QA operaciones administrativas aprobado: asignación, aviso al tutor, ronda sin fecha límite, recordatorios, bloqueo del cambio manual y anulación verificados.')
 } finally {
   if (adminCookie) await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: adminCookie } }).catch(() => undefined)

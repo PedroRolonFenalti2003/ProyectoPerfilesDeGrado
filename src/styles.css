@@ -735,7 +735,9 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .reviewer-document-panel > div { align-items: center; display: flex; gap: 12px; min-width: 0; }
 .reviewer-document-panel > div > svg { background: #f5e3eb; border-radius: 8px; color: var(--univalle-wine); flex: 0 0 auto; height: 38px; padding: 9px; width: 38px; }
 .reviewer-document-panel small, .reviewer-document-panel span { color: #8d7f83; display: block; font-size: 10px; }
-.reviewer-document-panel strong { color: #54464a; display: block; font-size: 12px; margin: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reviewer-document-panel > div > div { min-width: 0; }
+.reviewer-document-panel strong { color: #54464a; display: block; font-size: 12px; margin: 3px 0; overflow-wrap: anywhere; }
+.document-card-header h2, .profile-card h2, .reviewer-document-link { overflow-wrap: anywhere; }
 .reviewer-document-panel .primary-button { flex: 0 0 auto; margin: 0; padding: 10px 13px; text-decoration: none; }
 .reviewer-form-card { background: #fff; border: 1px solid #e8e1e2; border-radius: 10px; box-shadow: 0 8px 22px rgba(71, 39, 49, .035); padding: 21px; }
 .reviewer-form-card > p { color: #807276; font-size: 11px; line-height: 1.55; margin: 15px 0 17px; }
