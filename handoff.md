@@ -33,6 +33,10 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · fondo del login en HD
+- El usuario aportó la foto de la facultad en 1600x900 (`logo univalle HD.jpeg` en Descargas); reemplaza `src/assets/login-facultad.jpg` (antes 500x333). Se quitó el blur de 2px; se mantiene la capa guinda. Verificado a 1280 y 390.
+- Observado: Vercel producción tiene `SMTP_HOST/PORT/USER/PASSWORD/FROM` en variables de entorno, así que en producción el correo está disponible (origen ENTORNO) aunque Configuración no tenga SMTP guardado. Pendiente: el usuario decide si se mantienen.
+
 ### 2026-11-21 · el sistema funciona sin correo configurado
 - Decisión del usuario: Administración puede configurar el correo, pero si no lo hace el sistema debe funcionar igual.
 - Backend: helpers `emailAvailable(settings)` y `emailVerificationActive(settings)` (basados en `resolveSmtpOptions`). La comprobación por correo solo rige si hay SMTP; sin SMTP el autorregistro va a Solicitudes de registro. `request-password-reset` sin SMTP responde `emailUnavailable: true` con el mismo mensaje para cualquier correo y sin emitir token ("Pide a Administración que cambie tu contraseña desde Usuarios"). PUT de configuración fuerza comprobación y notificaciones en false sin SMTP y devuelve `notice`; auditoría y cancelación de cola usan los valores efectivos. Default de `verifyAccountsByEmail` sigue en true (gateado por SMTP).
