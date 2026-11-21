@@ -113,16 +113,17 @@ try {
     method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify({
       firstName: 'QA', lastName: 'Usuario Integral', email: userEmail, phone: '70000001', password,
-      roles: ['ESTUDIANTE'], active: true, careerId: catalog.career_id, registration: `QA-USR-${suffix}`,
+      roles: ['ESTUDIANTE'], active: true, careerId: catalog.career_id,
     }),
   }), 201, 'Alta de estudiante')
   targetUserId = (await created.json()).userId
+  assert.equal((await pool.query('SELECT registro_universitario FROM titulacion.estudiantes WHERE usuario_id = $1', [targetUserId])).rows[0].registro_universitario, null, 'Estudiante sin matrícula debe guardar NULL')
 
   await expect(await fetch(`${apiUrl}/api/admin/users/${targetUserId}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify({
       firstName: 'QA', lastName: 'Usuario Integral Editado', email: userEmail, phone: '70000002', password: '', active: true,
-      roles: ['ESTUDIANTE', 'TUTOR'], careerId: catalog.career_id, registration: `QA-USR-${suffix}`,
+      roles: ['ESTUDIANTE', 'TUTOR'], careerId: catalog.career_id,
     }),
   }), 422, 'Bloqueo de combinación de estudiante y docente')
 
@@ -130,7 +131,7 @@ try {
     method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify({
       firstName: 'QA', lastName: 'Usuario Integral Editado', email: userEmail, phone: '70000002', password: '', active: true,
-      roles: ['ESTUDIANTE', 'ADMINISTRADOR'], careerId: catalog.career_id, registration: `QA-USR-${suffix}`,
+      roles: ['ESTUDIANTE', 'ADMINISTRADOR'], careerId: catalog.career_id,
     }),
   }), 200, 'Edición y roles múltiples')
   assert.match((await updated.json()).message, /actualizado/i)
@@ -148,11 +149,11 @@ try {
   const studentMessage = 'El correo de un estudiante debe terminar en @est.univalle.edu.'
   let rejected = await expect(await post({ email: `qa.dom1.${suffix}@est.univalle.edu`, roles: ['TUTOR'] }), 422, 'Tutor con correo de estudiante')
   assert.equal((await rejected.json()).message, staffMessage)
-  rejected = await expect(await post({ email: `qa.dom2.${suffix}@univalle.edu`, roles: ['ESTUDIANTE'], careerId: catalog.career_id, registration: `QA-DOM-${suffix}` }), 422, 'Estudiante con correo docente')
+  rejected = await expect(await post({ email: `qa.dom2.${suffix}@univalle.edu`, roles: ['ESTUDIANTE'], careerId: catalog.career_id }), 422, 'Estudiante con correo docente')
   assert.equal((await rejected.json()).message, studentMessage)
   await expect(await post({ email: `qa.dom3.${suffix}@gmail.com`, roles: ['ADMINISTRADOR'] }), 422, 'Administrador con correo externo')
-  await expect(await post({ email: `qa.dom4.${suffix}@est.univalle.edu`, roles: ['ESTUDIANTE'], registration: `QA-DOM-${suffix}` }), 422, 'Estudiante sin carrera')
-  await expect(await post({ email: userEmail, roles: ['ESTUDIANTE'], careerId: catalog.career_id, registration: `QA-DUP-${suffix}` }), 409, 'Correo duplicado')
+  await expect(await post({ email: `qa.dom4.${suffix}@est.univalle.edu`, roles: ['ESTUDIANTE'] }), 422, 'Estudiante sin carrera')
+  await expect(await post({ email: userEmail, roles: ['ESTUDIANTE'], careerId: catalog.career_id }), 409, 'Correo duplicado')
 
   const teacherEmail = `qa.docente.integral.${suffix}@univalle.edu`
   const teacherCreated = await expect(await fetch(`${apiUrl}/api/admin/users`, {

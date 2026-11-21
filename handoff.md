@@ -4,13 +4,13 @@
 
 **Proyecto:** STIT — Seguimiento de Titulación (Univalle)
 **Repositorio:** https://github.com/PedroRolonGh2003/ProyectoPerfilesDeGrado
-**Última actualización:** 2026-11-20 · rama `BranchPedro` → `main` · sesión: registro admin + notificaciones
+**Última actualización:** 2026-11-20 · rama `BranchPedro` → `main` · sesión: configuración de correo + aprobación de registros
 **Estado general:** en producción (Vercel despliega `main` automáticamente)
 
 ## 1. Resumen (5 líneas máximo)
 Sistema de gestión de titulación: perfil (Formulario 1), tutoría, rondas de revisión, defensas privada/pública y cierre.
 Portales Estudiante, Tutor, Revisor y Administración (roles docentes combinables).
-Notificaciones internas + Web Push. Los correos de notificación se encolan pero no se envían (pendiente).
+Notificaciones internas + Web Push + correo SMTP configurable desde Admin (Configuración); autorregistro con comprobación por correo o aprobación admin (switch).
 Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones (ver Riesgos).
 
 ## 2. Stack y arquitectura vigente
@@ -22,15 +22,31 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 ## 3. Cómo correr y probar
 - Instalar: `npm install`
 - Ejecutar local: `npm run dev` (API en 127.0.0.1:3001 + Vite en 5173). Ojo: el `.env` local apunta `DATABASE_URL` a Neon (producción).
-- Pruebas: `npm run build` y, con `npm run dev:api` arriba, `npm run qa:admin-users`, `qa:admin`, `qa:admin-operations`, `qa:defenses`, `qa:tutor`, `qa:reviewer`, `qa:pwa:worker`. Último resultado: todos pasan (2026-11-20).
+- Pruebas: `npm run build` y, con `npm run dev:api` arriba, `npm run qa:admin-users`, `qa:admin`, `qa:admin-operations`, `qa:defenses`, `qa:tutor`, `qa:reviewer`, `qa:pwa:worker`, `qa:admin-settings` (este con la API en modo captura: `MAIL_TRANSPORT=capture MAIL_CAPTURE_FILE=.qa-mail/outbox.jsonl` y VAPID inválidas). Último resultado: los 8 pasan (2026-11-20).
 
 ## 4. Estado de tareas
 | Issue (Linear) | Título | Estado | Notas |
 |---|---|---|---|
 | N/A | Registro manual de usuarios validado + docente solo con correo | Hecho | Sin Linear por decisión del usuario |
 | N/A | Notificaciones y botones de navegación | Hecho | App + push; correos fuera de alcance |
+| N/A | Configuración SMTP + switch de comprobación + Solicitudes de registro + envío de cola | Hecho | Falta prueba con SMTP real (usuario) |
+| N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-20 · deploy manual + inicio configuración de correo
+- **Qué pasó:** el push de `de13060` a `main` no disparó deploy en Vercel (webhook de la integración GitHub no reaccionó). Se desplegó manualmente con `vercel deploy --prod` desde `git archive de13060` (deploy `dpl_7Xs3DWCuS8ZnWM3YHWLC8kFUbBpj`, Ready). Cuenta Vercel `pedrofenalti2003-2199`, equipo `SeguimientoProyectosTitulacion`, proyecto `proyecto-perfiles-de-grado`, Production Branch `main`.
+- **Nueva tarea pedida:** configuración de correo desde Admin + switch de comprobación por correo + aprobación admin de registros.
+- **Decisiones (usuario):** proveedor = solo SMTP genérico (nodemailer). Comprobación OFF → todo autorregistro (estudiantes y docentes) queda pendiente hasta aprobación admin; cuentas creadas por admin entran directo. Comprobación ON → como hoy (confirma correo y entra; docentes siguen por Nuevos docentes). Activar envío real de `cola_correos_notificacion` con la cuenta configurada. Admin recibe notificación (app + push) por cada registro nuevo; vista de lista de registros pendientes.
+- **Contrato tech-lead:** columnas `usuarios.registro_solicitado_en` / `registro_rechazado_en`; tabla `configuracion_sistema` (fila `correo`, jsonb); contraseña SMTP AES-256-GCM con `SETTINGS_ENCRYPTION_KEY`; worker de cola en `server/mail.mjs` (tras POST/PATCH y cron diario); notificación `REGISTRO_NUEVO` a admins; QA `qa:admin-settings` con `MAIL_TRANSPORT=capture`.
+- **Decisiones (usuario, 2ª ronda):** clave generada y cargada por nosotros; correos atrasados de la cola se descartan al encender el envío; rechazo NO es definitivo (puede volver a registrarse con el mismo correo); QA contra producción aceptado.
+- **Hecho:** `SETTINGS_ENCRYPTION_KEY` (32 bytes base64) agregada a `.env` local (ignorado por git) y a Vercel Production + Preview como sensitive.
+- **Implementado (coder):** `server/mail.mjs` (AES-256-GCM, transporte SMTP/captura, worker de cola), endpoints `/api/admin/settings/email` (GET/PUT/test) y `/api/admin/registration-requests` (lista/approve/reject), switch de comprobación en register/resend/confirm/login, notificación `REGISTRO_NUEVO`, vistas Solicitudes y Configuración en AdminPortal. Rechazo reutilizable: re-registro con la misma fila (limpia `registro_rechazado_en`). Pruebas: build y qa:admin-settings, qa:admin-users, qa:admin, qa:pwa:worker con exit 0. Efecto colateral del QA en Neon: la cola tenía 93 correos PENDIENTE, ahora CANCELADO (el switch de notificaciones false a true los descarta por diseño).
+- **Playwright (chairman):** login pendiente ON ("Confirma el enlace...") y OFF ("pendiente de aprobación"); notificación REGISTRO_NUEVO abre Solicitudes; guardar SMTP (contraseña cifrada `v1:` en BD, GET no la devuelve, placeholder "Configurada"); correo de prueba capturado; aprobar docente → asignación de roles; aprobar estudiante → login 200; rechazar con modal; pantalla post-registro OFF "Solicitud enviada" (bug corregido en vuelta 1); alta admin de estudiante sin matrícula. Evidencia en `.playwright-mcp/`.
+- **QA (revisor Claude):** 1 alta (reenvío/confirm reactivaba cuentas desactivadas por admin — corregida), medias corregidas: backfill siempre, rechazo desactiva roles/estudiantes/docentes, middleware resuelve en `close`, presupuesto 45 s en el envío + `maxDuration: 60`, aviso de reintento; at-least-once documentado. Descartadas tras verificar BD: 0 cuentas legadas pendientes, `notificaciones.usuario_id` NOT NULL, UNIQUE(usuario_id, rol_id).
+- **Matrícula (pedido extra):** se quitó del alta/edición de estudiantes en Admin y del autorregistro; `estudiantes.registro_universitario` NULL-able (DDL condicional, ya aplicado en Neon).
+- **Pruebas finales:** build + 8 QA exit 0. Datos QA y fixtures `qa.browser.*` borrados; fila `configuracion_sistema.correo` eliminada (valores por defecto: comprobación ON, correos de notificación OFF).
+- **Pendiente:** el usuario carga credenciales SMTP reales en Configuración y prueba el envío en producción.
+
 ### 2026-11-20 · registro admin + notificaciones
 - **Qué pasó:** se validó el alta/edición de usuarios en Admin y el autorregistro; docentes ya no requieren código, carrera ni especialidad; se corrigieron destinos y botones de notificaciones.
 - **Decisiones (usuario):** docente = nombres, apellidos, correo institucional y contraseña (Admin y autorregistro). Envío de correos de notificación fuera de alcance. Sin Linear. Pruebas contra Neon producción. QA con revisor Claude (sin membresía de Codex).
@@ -42,7 +58,8 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 - **Pendiente:** ver sección 6.
 
 ## 6. Pendientes y preguntas abiertas
-- [ ] Procesar `cola_correos_notificacion` (hoy nada envía esos correos).
+- [ ] Probar envío real con SMTP del usuario en producción (solo probado en modo captura).
+- [ ] Vistas de tutor/revisor muestran vacío (no "—") cuando el estudiante no tiene matrícula.
 - [ ] Botón para activar push en escritorio (hoy solo móvil).
 - [ ] Si falla `loadPortal` tras un cambio de rol exitoso, la UI queda en el portal anterior sin reintento.
 - [ ] Datos legados: cuentas con dominio no institucional; 1 notificación `ROLES_DOCENTE_ASIGNADOS` con enlace NULL.
@@ -53,7 +70,9 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 - `20261027_retirar_rol_director_carrera.sql` se lee en runtime y no está en `includeFiles` de `vercel.json`.
 - `pg.Pool` sin `max` ni pooler de Neon; límite de body de Vercel (~4.5 MB) menor que el de multer (10 MB).
 - Seeds con contraseñas demo fijas; sin CI; rama `dev` desfasada de `main`.
-- El `.env` local usa Neon producción: los QA locales escriben en la base real.
+- El `.env` local usa Neon producción: los QA locales escriben en la base real (`qa:admin-settings` cambia unos segundos la config real de correo y la restaura).
+- Cola de correos: entrega at-least-once (posible duplicado si la función se corta entre envío y UPDATE).
+- Push a `main` no disparó deploy automático en Vercel (2026-11-20); revisar la app de Vercel en GitHub.
 
 ## 8. Próximo paso exacto
 Decidir con el usuario el orden para atacar los riesgos de la sección 7 (sugerido: mover el DDL de arranque a migraciones versionadas).

@@ -7,12 +7,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import multer from 'multer'
-import nodemailer from 'nodemailer'
 import pg from 'pg'
 import webpush from 'web-push'
 import { waitUntil } from '@vercel/functions'
 import { databaseConnectionOptions } from './database-config.mjs'
 import { deliverPendingPush } from './push-delivery.mjs'
+import { createMailTransport, deliverPendingEmails, encryptSecret, escapeHtml, readSmtpPassword, resolveSmtpOptions } from './mail.mjs'
 
 const { Pool } = pg
 const port = Number(process.env.PORT ?? 3001)
@@ -23,12 +23,6 @@ const passwordResetHours = Number(process.env.PASSWORD_RESET_HOURS ?? 1)
 const appBaseUrl = (process.env.APP_BASE_URL
   ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null)
   ?? (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://127.0.0.1:5173')).replace(/\/$/, '')
-const smtpHost = process.env.SMTP_HOST?.trim()
-const smtpPort = Number(process.env.SMTP_PORT ?? 587)
-const smtpUser = process.env.SMTP_USER?.trim()
-const smtpPassword = process.env.SMTP_PASSWORD
-const smtpFrom = process.env.SMTP_FROM?.trim() || smtpUser
-const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465
 const vapidPublicKey = process.env.VAPID_PUBLIC_KEY?.trim()
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY?.trim()
 const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:soporte.titulacion@univalle.edu'
@@ -50,15 +44,6 @@ if (vapidPublicKey && vapidPrivateKey) {
   }
 }
 
-const mailTransport = smtpHost && smtpUser && smtpPassword && smtpFrom
-  ? nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpSecure,
-      auth: { user: smtpUser, pass: smtpPassword },
-    })
-  : null
-
 const pool = new Pool(databaseConnectionOptions())
 
 const app = express()
@@ -71,9 +56,15 @@ app.disable('x-powered-by')
 app.use(express.json({ limit: '1mb' }))
 app.use((request, response, next) => {
   if (request.path.startsWith('/api/')) response.set('Cache-Control', 'no-store')
+  if (request.method !== 'GET' && request.path.startsWith('/api/')) {
+    const emailDelivery = new Promise((resolve) => { response.once('finish', resolve); response.once('close', resolve) })
+      .then(() => processPendingEmails({ limit: 10 }))
+      .catch(() => console.error('No fue posible procesar la cola de correos. Se reintentará.'))
+    if (process.env.VERCEL) waitUntil(emailDelivery)
+  }
   if (pushEnabled && request.path.startsWith('/api/')) {
     // Register before returning the response so serverless execution stays alive.
-    const delivery = new Promise((resolve) => response.once('finish', resolve))
+    const delivery = new Promise((resolve) => { response.once('finish', resolve); response.once('close', resolve) })
       .then(() => (app.locals.dispatchPush ?? processPendingPushDeliveries)())
       .catch(() => console.error('No fue posible procesar la cola Web Push. Se reintentar?.'))
     if (process.env.VERCEL) waitUntil(delivery)
@@ -351,6 +342,14 @@ async function ensureRegistrationSchema() {
         ALTER COLUMN codigo_docente DROP NOT NULL;
     `)
   }
+  const strictRegistration = await pool.query(`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'titulacion' AND table_name = 'estudiantes'
+      AND column_name = 'registro_universitario' AND is_nullable = 'NO'
+  `)
+  if (strictRegistration.rows[0]) {
+    await pool.query(`ALTER TABLE titulacion.estudiantes ALTER COLUMN registro_universitario DROP NOT NULL`)
+  }
   await pool.query(`
     ALTER TABLE titulacion.rondas_revision
       ALTER COLUMN fecha_limite DROP NOT NULL;
@@ -463,6 +462,30 @@ async function ensureRegistrationSchema() {
       ON titulacion.entregas_notificaciones_push (disponible_desde, creado_en)
       WHERE estado = 'PENDIENTE';
   `)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS titulacion.configuracion_sistema (
+      clave varchar(80) PRIMARY KEY,
+      valor jsonb NOT NULL,
+      actualizado_en timestamptz NOT NULL DEFAULT now(),
+      actualizado_por_usuario_id uuid REFERENCES titulacion.usuarios(id) ON DELETE SET NULL
+    );
+  `)
+  const registrationColumn = await pool.query(`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'titulacion' AND table_name = 'usuarios' AND column_name = 'registro_solicitado_en'
+  `)
+  if (!registrationColumn.rows[0]) {
+    await pool.query(`
+      ALTER TABLE titulacion.usuarios
+        ADD COLUMN IF NOT EXISTS registro_solicitado_en timestamptz,
+        ADD COLUMN IF NOT EXISTS registro_rechazado_en timestamptz;
+    `)
+  }
+  await pool.query(`
+    UPDATE titulacion.usuarios u SET registro_solicitado_en = u.creado_en
+    WHERE u.registro_solicitado_en IS NULL
+      AND EXISTS (SELECT 1 FROM titulacion.email_confirmation_tokens t WHERE t.usuario_id = u.id)
+  `)
   await pool.query(await readFile(new URL('../database/20261023_pwa_sessions.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261027_retirar_rol_director_carrera.sql', import.meta.url), 'utf8'))
 }
@@ -485,20 +508,61 @@ async function issueEmailConfirmation(databaseClient, userId) {
   return `${appBaseUrl}/?confirmToken=${encodeURIComponent(token)}`
 }
 
+const pendingRegistrationSql = `u.registro_solicitado_en IS NOT NULL AND NOT u.activo AND u.email_confirmado_en IS NULL AND u.registro_rechazado_en IS NULL`
+const rejectedRegistrationMessage = 'Tu solicitud de registro fue rechazada. Comunícate con Administración.'
+
+async function readMailSettings(databaseClient = pool) {
+  const stored = await databaseClient.query(`SELECT valor FROM titulacion.configuracion_sistema WHERE clave = 'correo'`)
+  return { smtp: null, verifyAccountsByEmail: true, notificationEmailsEnabled: false, ...(stored.rows[0]?.valor ?? {}) }
+}
+
+async function getMailer(databaseClient = pool) {
+  return createMailTransport(resolveSmtpOptions(await readMailSettings(databaseClient), process.env), process.env)
+}
+
+export async function processPendingEmails({ limit = 10 } = {}) {
+  await initializeServerless()
+  const settings = await readMailSettings()
+  if (!settings.notificationEmailsEnabled) return { sent: 0, failed: 0, cancelled: 0 }
+  const mailer = createMailTransport(resolveSmtpOptions(settings, process.env), process.env)
+  return deliverPendingEmails({ pool, mailer, appBaseUrl, limit, recipientFilter: mailer?.source === 'CAPTURE' ? 'qa.%' : null })
+}
+
+async function notifyAdministratorsOfRegistration(databaseClient, { name, email, kind, retry = false }) {
+  const administrators = await databaseClient.query(
+    `SELECT u.id AS usuario_id, u.correo
+     FROM titulacion.usuarios u
+     JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
+     JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo AND r.codigo = 'ADMINISTRADOR'
+     WHERE u.activo`,
+  )
+  for (const administrator of administrators.rows) {
+    await createNotification(databaseClient, {
+      userId: administrator.usuario_id,
+      recipientEmail: administrator.correo,
+      type: 'REGISTRO_NUEVO',
+      title: retry ? 'Solicitud de registro reenviada' : 'Nueva solicitud de registro',
+      message: `${name} (${email}) se registró como ${kind === 'ESTUDIANTE' ? 'estudiante' : 'docente'}${retry ? ' (reintento de una solicitud rechazada)' : ''}.`,
+      link: '/admin/solicitudes-registro',
+      queueEmail: true,
+    })
+  }
+}
+
 async function sendEmailConfirmation({ email, name, confirmationUrl, kind }) {
-  if (!mailTransport) {
+  const mailer = await getMailer()
+  if (!mailer) {
     throw new Error('El envío de correo no está configurado. Configura SMTP antes de habilitar el registro público.')
   }
 
   const pendingRoleNote = kind === 'DOCENTE'
     ? 'Cuando confirmes tu correo, Administración deberá asignarte los roles correspondientes antes de que puedas ingresar.'
     : 'Cuando confirmes tu correo, podrás ingresar al Portal del Estudiante.'
-  await mailTransport.sendMail({
-    from: smtpFrom,
+  await mailer.sendMail({
     to: email,
     subject: 'Confirma tu cuenta de Seguimiento de Titulación',
     text: `Hola ${name}. Confirma tu correo institucional abriendo este enlace:\n\n${confirmationUrl}\n\n${pendingRoleNote}\n\nEl enlace vence en ${confirmationHours} horas.`,
-    html: `<p>Hola ${name}.</p><p>Confirma tu correo institucional para activar tu cuenta.</p><p><a href="${confirmationUrl}">Confirmar mi correo</a></p><p>${pendingRoleNote}</p><p>El enlace vence en ${confirmationHours} horas.</p>`,
+    html: `<p>Hola ${escapeHtml(name)}.</p><p>Confirma tu correo institucional para activar tu cuenta.</p><p><a href="${confirmationUrl}">Confirmar mi correo</a></p><p>${pendingRoleNote}</p><p>El enlace vence en ${confirmationHours} horas.</p>`,
   })
 }
 
@@ -521,16 +585,16 @@ async function issuePasswordReset(databaseClient, userId) {
 }
 
 async function sendPasswordResetEmail({ email, name, resetUrl }) {
-  if (!mailTransport) {
+  const mailer = await getMailer()
+  if (!mailer) {
     throw new Error('El envío de correo no está configurado. Configura SMTP antes de habilitar la recuperación de contraseñas.')
   }
 
-  await mailTransport.sendMail({
-    from: smtpFrom,
+  await mailer.sendMail({
     to: email,
     subject: 'Restablece tu contraseña de Seguimiento de Titulación',
     text: `Hola ${name}. Recibimos una solicitud para cambiar tu contraseña. Abre este enlace para definir una nueva:\n\n${resetUrl}\n\nEl enlace vence en ${passwordResetHours} hora${passwordResetHours === 1 ? '' : 's'} y solo puede utilizarse una vez. Si no solicitaste este cambio, ignora este correo.`,
-    html: `<p>Hola ${name}.</p><p>Recibimos una solicitud para cambiar tu contraseña.</p><p><a href="${resetUrl}">Crear una nueva contraseña</a></p><p>El enlace vence en ${passwordResetHours} hora${passwordResetHours === 1 ? '' : 's'} y solo puede utilizarse una vez.</p><p>Si no solicitaste este cambio, ignora este correo.</p>`,
+    html: `<p>Hola ${escapeHtml(name)}.</p><p>Recibimos una solicitud para cambiar tu contraseña.</p><p><a href="${resetUrl}">Crear una nueva contraseña</a></p><p>El enlace vence en ${passwordResetHours} hora${passwordResetHours === 1 ? '' : 's'} y solo puede utilizarse una vez.</p><p>Si no solicitaste este cambio, ignora este correo.</p>`,
   })
 }
 
@@ -1358,7 +1422,8 @@ app.get('/api/cron/review-reminders', async (request, response, next) => {
   try {
     const sent = await runPendingReviewReminders()
     const pushAccepted = await processPendingPushDeliveries({ limit: 100 })
-    return response.json({ sent, pushAccepted })
+    const emails = await processPendingEmails({ limit: 100 })
+    return response.json({ sent, pushAccepted, emailsSent: emails.sent })
   } catch (error) {
     return next(error)
   }
@@ -1409,26 +1474,36 @@ app.post('/api/auth/register', async (request, response, next) => {
     databaseClient = await pool.connect()
     await databaseClient.query('BEGIN')
     const existing = await databaseClient.query(
-      `SELECT id, nombres, correo, activo
+      `SELECT id, nombres, correo, activo, registro_solicitado_en, registro_rechazado_en, email_confirmado_en
        FROM titulacion.usuarios
        WHERE lower(correo) = $1
        FOR UPDATE`,
       [email],
     )
-    if (existing.rows[0]) {
-      if (!existing.rows[0].activo) {
-        const confirmationUrl = await issueEmailConfirmation(databaseClient, existing.rows[0].id)
+    const settings = await readMailSettings(databaseClient)
+    const previous = existing.rows[0]
+    if (previous) {
+      const rejected = !previous.activo && Boolean(previous.registro_rechazado_en)
+      const pending = !previous.activo && !rejected && Boolean(previous.registro_solicitado_en) && !previous.email_confirmado_en
+      if (!rejected && !pending) {
+        await databaseClient.query('ROLLBACK')
+        return response.status(409).json({ message: 'Ya existe una cuenta registrada con ese correo institucional.' })
+      }
+      if (pending) {
+        if (!settings.verifyAccountsByEmail) {
+          await databaseClient.query('ROLLBACK')
+          return response.status(202).json({ message: 'Tu solicitud ya está registrada y espera aprobación de Administración.', pendingApproval: true })
+        }
+        const confirmationUrl = await issueEmailConfirmation(databaseClient, previous.id)
         await databaseClient.query('COMMIT')
         try {
-          await sendEmailConfirmation({ email, name: existing.rows[0].nombres, confirmationUrl, kind })
+          await sendEmailConfirmation({ email, name: previous.nombres, confirmationUrl, kind })
           return response.status(202).json({ message: 'Esta cuenta aún no fue confirmada. Enviamos un nuevo enlace a tu correo institucional.' })
         } catch (error) {
           console.error('[registration] No fue posible reenviar la confirmación:', error instanceof Error ? error.message : error)
           return response.status(503).json({ message: 'La cuenta está pendiente de confirmación, pero no pudimos enviar el correo. Intenta nuevamente más tarde.' })
         }
       }
-      await databaseClient.query('ROLLBACK')
-      return response.status(409).json({ message: 'Ya existe una cuenta registrada con ese correo institucional.' })
     }
 
     let studentRoleId = null
@@ -1448,33 +1523,68 @@ app.post('/api/auth/register', async (request, response, next) => {
       studentRoleId = studentRole.rows[0].id
     }
 
-    const user = await databaseClient.query(
-      `INSERT INTO titulacion.usuarios (nombres, apellidos, correo, password_hash, activo)
-       VALUES ($1, $2, $3, $4, false)
-       RETURNING id`,
-      [firstName, lastName, email, await bcrypt.hash(password, 12)],
-    )
-    const userId = user.rows[0].id
-
-    if (kind === 'ESTUDIANTE') {
-      const internalRegistration = `EST-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`
+    const passwordHash = await bcrypt.hash(password, 12)
+    let userId
+    if (previous) {
+      // El rechazo no es definitivo: se reutiliza la fila con los datos nuevos.
+      userId = previous.id
       await databaseClient.query(
-        `INSERT INTO titulacion.usuario_roles (usuario_id, rol_id, activo, asignado_por_usuario_id)
-         VALUES ($1, $2, true, $1)`,
-        [userId, studentRoleId],
-      )
-      await databaseClient.query(
-        `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, registro_universitario, activo)
-         VALUES ($1, $2, $3, true)`,
-        [userId, careerId, internalRegistration],
+        `UPDATE titulacion.usuarios
+         SET nombres = $2, apellidos = $3, password_hash = $4, registro_solicitado_en = now(), registro_rechazado_en = NULL, actualizado_en = now()
+         WHERE id = $1`,
+        [userId, firstName, lastName, passwordHash],
       )
     } else {
-      await databaseClient.query(
-        `INSERT INTO titulacion.docentes (usuario_id, activo) VALUES ($1, true)`,
-        [userId],
+      const user = await databaseClient.query(
+        `INSERT INTO titulacion.usuarios (nombres, apellidos, correo, password_hash, activo, registro_solicitado_en)
+         VALUES ($1, $2, $3, $4, false, now())
+         RETURNING id`,
+        [firstName, lastName, email, passwordHash],
       )
+      userId = user.rows[0].id
     }
 
+    if (kind === 'ESTUDIANTE') {
+      const roleUpdate = previous && await databaseClient.query(
+        `UPDATE titulacion.usuario_roles SET activo = true, retirado_en = NULL WHERE usuario_id = $1 AND rol_id = $2`,
+        [userId, studentRoleId],
+      )
+      if (!roleUpdate?.rowCount) {
+        await databaseClient.query(
+          `INSERT INTO titulacion.usuario_roles (usuario_id, rol_id, activo, asignado_por_usuario_id)
+           VALUES ($1, $2, true, $1)`,
+          [userId, studentRoleId],
+        )
+      }
+      const studentUpdate = previous && await databaseClient.query(
+        `UPDATE titulacion.estudiantes SET carrera_id = $2, activo = true WHERE usuario_id = $1`,
+        [userId, careerId],
+      )
+      if (!studentUpdate?.rowCount) {
+        await databaseClient.query(
+          `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, activo)
+           VALUES ($1, $2, true)`,
+          [userId, careerId],
+        )
+      }
+    } else {
+      const teacherUpdate = previous && await databaseClient.query(
+        `UPDATE titulacion.docentes SET activo = true WHERE usuario_id = $1`,
+        [userId],
+      )
+      if (!teacherUpdate?.rowCount) {
+        await databaseClient.query(
+          `INSERT INTO titulacion.docentes (usuario_id, activo) VALUES ($1, true)`,
+          [userId],
+        )
+      }
+    }
+
+    await notifyAdministratorsOfRegistration(databaseClient, { name: `${firstName} ${lastName}`, email, kind, retry: Boolean(previous) })
+    if (!settings.verifyAccountsByEmail) {
+      await databaseClient.query('COMMIT')
+      return response.status(201).json({ message: 'Tu solicitud de registro fue enviada. Administración debe aprobarla antes de que puedas iniciar sesión.', pendingApproval: true })
+    }
     const confirmationUrl = await issueEmailConfirmation(databaseClient, userId)
     await databaseClient.query('COMMIT')
 
@@ -1503,12 +1613,12 @@ app.post('/api/auth/resend-confirmation', async (request, response, next) => {
   try {
     await initializeServerless()
     const email = text(request.body?.email).toLowerCase()
-    if (!accountKind(email)) return response.json({ message: genericMessage })
+    if (!accountKind(email) || !(await readMailSettings()).verifyAccountsByEmail) return response.json({ message: genericMessage })
 
     const account = await pool.query(
       `SELECT id, nombres, correo
        FROM titulacion.usuarios
-       WHERE lower(correo) = $1 AND activo = false
+       WHERE lower(correo) = $1 AND activo = false AND registro_solicitado_en IS NOT NULL AND email_confirmado_en IS NULL AND registro_rechazado_en IS NULL
        LIMIT 1`,
       [email],
     )
@@ -1632,13 +1742,16 @@ app.post('/api/auth/confirm-email', async (request, response, next) => {
     await initializeServerless()
     const token = text(request.body?.token)
     if (!token) return response.status(400).json({ message: 'El enlace de confirmación no es válido.' })
+    if (!(await readMailSettings()).verifyAccountsByEmail) {
+      return response.status(403).json({ message: 'La comprobación por correo está desactivada. Tu solicitud espera aprobación de Administración.' })
+    }
 
     databaseClient = await pool.connect()
     await databaseClient.query('BEGIN')
     const confirmation = await databaseClient.query(
       `SELECT ect.id, ect.usuario_id, u.correo, u.nombres, u.apellidos
        FROM titulacion.email_confirmation_tokens ect
-       JOIN titulacion.usuarios u ON u.id = ect.usuario_id AND u.activo = false
+       JOIN titulacion.usuarios u ON u.id = ect.usuario_id AND u.activo = false AND u.registro_solicitado_en IS NOT NULL AND u.email_confirmado_en IS NULL AND u.registro_rechazado_en IS NULL
        WHERE ect.token_hash = $1 AND ect.usado_en IS NULL AND ect.expires_at > now()
        FOR UPDATE OF ect, u`,
       [hashToken(token)],
@@ -1784,16 +1897,24 @@ app.post('/api/auth/login', async (request, response, next) => {
     const account = result.rows[0]
     if (!account) {
       const restricted = await pool.query(
-        `SELECT password_hash, activo
+        `SELECT password_hash, activo, registro_solicitado_en, registro_rechazado_en, email_confirmado_en
          FROM titulacion.usuarios
          WHERE lower(correo) = $1
          LIMIT 1`,
         [identifier],
       )
       if (restricted.rows[0] && await bcrypt.compare(password, restricted.rows[0].password_hash)) {
-        const message = restricted.rows[0].activo
-          ? 'Tu correo fue confirmado. Administración debe asignarte un rol antes de que puedas ingresar.'
-          : 'Confirma el enlace enviado a tu correo institucional antes de iniciar sesión.'
+        const row = restricted.rows[0]
+        let message = 'Tu correo fue confirmado. Administración debe asignarte un rol antes de que puedas ingresar.'
+        if (!row.activo) {
+          const pending = Boolean(row.registro_solicitado_en) && !row.email_confirmado_en
+          if (row.registro_rechazado_en) message = rejectedRegistrationMessage
+          else if (pending) {
+            message = (await readMailSettings()).verifyAccountsByEmail
+              ? 'Confirma el enlace enviado a tu correo institucional antes de iniciar sesión.'
+              : 'Tu cuenta está pendiente de aprobación por Administración.'
+          } else message = 'Tu cuenta está desactivada. Comunícate con Administración.'
+        }
         return response.status(403).json({ message })
       }
       return response.status(401).json({ message: 'Correo o contraseña incorrectos.' })
@@ -2187,7 +2308,6 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     const password = request.body?.password
     const roles = normalizedRoles(request.body?.roles)
     const careerId = text(request.body?.careerId)
-    const registration = text(request.body?.registration)
     const needsStudent = roles.includes('ESTUDIANTE')
     const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
 
@@ -2202,7 +2322,6 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     if (needsStudent && !isUuid(careerId)) {
       return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante.' })
     }
-    if (needsStudent && registration.length < 4) return response.status(422).json({ message: 'Registra el número de matrícula del estudiante.' })
 
     await databaseClient.query('BEGIN')
     const existing = await databaseClient.query(`SELECT id FROM titulacion.usuarios WHERE lower(correo) = lower($1) FOR UPDATE`, [email])
@@ -2215,11 +2334,6 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
       if (!career.rows[0]) {
         await databaseClient.query('ROLLBACK')
         return response.status(422).json({ message: 'La carrera seleccionada no está disponible.' })
-      }
-      const existingRegistration = await databaseClient.query(`SELECT id FROM titulacion.estudiantes WHERE registro_universitario = $1`, [registration])
-      if (existingRegistration.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(409).json({ message: 'La matrícula ya pertenece a otro estudiante.' })
       }
     }
     const user = await databaseClient.query(
@@ -2237,9 +2351,9 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     )))
     if (needsStudent) {
       await databaseClient.query(
-        `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, registro_universitario)
-         VALUES ($1, $2, $3)`,
-        [user.rows[0].id, careerId, registration],
+        `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id)
+         VALUES ($1, $2)`,
+        [user.rows[0].id, careerId],
       )
     }
     if (needsTeacher) {
@@ -2275,7 +2389,6 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     const password = request.body?.password
     const roles = normalizedRoles(request.body?.roles)
     const careerId = text(request.body?.careerId)
-    const registration = text(request.body?.registration)
     const active = typeof request.body?.active === 'boolean' ? request.body.active : null
     const needsStudent = roles.includes('ESTUDIANTE')
     const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
@@ -2289,7 +2402,6 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     if (typeof password !== 'undefined' && typeof password !== 'string') return response.status(422).json({ message: 'La contraseña no es válida.' })
     if (typeof password === 'string' && password.length > 0 && password.length < 8) return response.status(422).json({ message: 'La nueva contraseña debe tener al menos 8 caracteres.' })
     if (needsStudent && !isUuid(careerId)) return response.status(422).json({ message: 'Selecciona la carrera para el perfil de estudiante.' })
-    if (needsStudent && registration.length < 4) return response.status(422).json({ message: 'Registra el número de matrícula del estudiante.' })
     if (userId === request.session.usuario_id && (!active || !roles.includes('ADMINISTRADOR'))) {
       return response.status(422).json({ message: 'No puedes quitar tu propio acceso administrativo ni desactivar tu cuenta desde esta sesión.' })
     }
@@ -2354,13 +2466,6 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
         return response.status(409).json({ message: 'No puedes desactivar el perfil docente mientras tenga asignaciones activas o invitaciones pendientes.' })
       }
     }
-    if (needsStudent) {
-      const duplicateRegistration = await databaseClient.query(`SELECT id FROM titulacion.estudiantes WHERE registro_universitario = $1 AND usuario_id <> $2`, [registration, userId])
-      if (duplicateRegistration.rows[0]) {
-        await databaseClient.query('ROLLBACK')
-        return response.status(409).json({ message: 'La matrícula ya pertenece a otro estudiante.' })
-      }
-    }
     await databaseClient.query(
       `UPDATE titulacion.usuarios
        SET nombres = $2, apellidos = $3, correo = $4, telefono = $5, activo = $6,
@@ -2413,15 +2518,15 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
       if (student.rows[0]) {
         await databaseClient.query(
           `UPDATE titulacion.estudiantes
-           SET carrera_id = $2, registro_universitario = $3, activo = $4
+           SET carrera_id = $2, activo = $3
            WHERE id = $1`,
-          [student.rows[0].id, careerId, registration, active],
+          [student.rows[0].id, careerId, active],
         )
       } else {
         await databaseClient.query(
-          `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, registro_universitario, activo)
-           VALUES ($1, $2, $3, $4)`,
-          [userId, careerId, registration, active],
+          `INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, activo)
+           VALUES ($1, $2, $3)`,
+          [userId, careerId, active],
         )
       }
     } else if (student.rows[0]) {
@@ -2472,6 +2577,264 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     databaseClient.release()
   }
 })
+
+function mailFromIsValid(value) {
+  if (!value || value.length > 255 || /[\r\n]/.test(value)) return false
+  const named = /^[^<>]+<([^<>\s]+)>$/.exec(value)
+  return isEmail(named ? named[1] : value)
+}
+
+function encryptionKeyAvailable() {
+  try {
+    return Buffer.from(process.env.SETTINGS_ENCRYPTION_KEY ?? '', 'base64').length === 32
+  } catch {
+    return false
+  }
+}
+
+async function mailSettingsPayload(databaseClient = pool) {
+  const settings = await readMailSettings(databaseClient)
+  const smtp = settings.smtp
+  const resolved = resolveSmtpOptions(settings, { ...process.env, MAIL_TRANSPORT: undefined })
+  const queue = (await databaseClient.query(
+    `SELECT count(*) FILTER (WHERE estado = 'PENDIENTE') AS pending,
+            count(*) FILTER (WHERE estado = 'ERROR') AS error,
+            count(*) FILTER (WHERE estado = 'ENVIADO' AND enviado_en > now() - interval '24 hours') AS sent
+     FROM titulacion.cola_correos_notificacion`,
+  )).rows[0]
+  return {
+    smtp: smtp ? {
+      host: smtp.host,
+      port: smtp.port,
+      secure: Boolean(smtp.secure),
+      user: smtp.user,
+      from: smtp.from,
+      passwordConfigured: Boolean(smtp.passwordEncrypted),
+      passwordReadable: readSmtpPassword(smtp, process.env.SETTINGS_ENCRYPTION_KEY) !== null,
+    } : null,
+    source: resolved?.source ?? 'NONE',
+    verifyAccountsByEmail: settings.verifyAccountsByEmail,
+    notificationEmailsEnabled: settings.notificationEmailsEnabled,
+    encryptionAvailable: encryptionKeyAvailable(),
+    queue: { pending: Number(queue.pending), error: Number(queue.error), sentLast24h: Number(queue.sent) },
+  }
+}
+
+app.get('/api/admin/settings/email', requireAdministrator, async (_request, response, next) => {
+  try {
+    await initializeServerless()
+    return response.json(await mailSettingsPayload())
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.put('/api/admin/settings/email', requireAdministrator, async (request, response, next) => {
+  let databaseClient = null
+  try {
+    await initializeServerless()
+    const body = request.body ?? {}
+    if (typeof body.verifyAccountsByEmail !== 'boolean' || typeof body.notificationEmailsEnabled !== 'boolean') {
+      return response.status(422).json({ message: 'Los interruptores de correo deben ser verdadero o falso.' })
+    }
+    let input = null
+    if (body.smtp !== undefined && body.smtp !== null) {
+      const raw = body.smtp
+      const port = Number(raw.port)
+      input = {
+        host: text(raw.host),
+        port,
+        secure: raw.secure,
+        user: text(raw.user),
+        from: text(raw.from),
+        password: raw.password === undefined || raw.password === null ? '' : raw.password,
+      }
+      if (!/^[A-Za-z0-9.-]{1,255}$/.test(input.host)) return response.status(422).json({ message: 'Ingresa un servidor SMTP válido.' })
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return response.status(422).json({ message: 'El puerto debe estar entre 1 y 65535.' })
+      if (typeof input.secure !== 'boolean') return response.status(422).json({ message: 'El campo de conexión segura debe ser verdadero o falso.' })
+      if (!input.user || input.user.length > 255) return response.status(422).json({ message: 'Ingresa el usuario SMTP (máximo 255 caracteres).' })
+      if (!mailFromIsValid(input.from)) return response.status(422).json({ message: 'El remitente debe ser un correo o "Nombre <correo>".' })
+      if (typeof input.password !== 'string' || input.password.length > 512) return response.status(422).json({ message: 'La contraseña SMTP no es válida.' })
+    }
+
+    databaseClient = await pool.connect()
+    await databaseClient.query('BEGIN')
+    await databaseClient.query(
+      `INSERT INTO titulacion.configuracion_sistema (clave, valor) VALUES ('correo', $1::jsonb) ON CONFLICT (clave) DO NOTHING`,
+      [JSON.stringify({ smtp: null, verifyAccountsByEmail: true, notificationEmailsEnabled: false })],
+    )
+    const current = (await databaseClient.query(`SELECT valor FROM titulacion.configuracion_sistema WHERE clave = 'correo' FOR UPDATE`)).rows[0].valor
+    let smtp = current.smtp ?? null
+    const changed = []
+    if (input) {
+      let passwordEncrypted = smtp?.passwordEncrypted ?? null
+      if (input.password) {
+        if (!encryptionKeyAvailable()) {
+          await databaseClient.query('ROLLBACK')
+          return response.status(503).json({ message: 'Falta configurar SETTINGS_ENCRYPTION_KEY en el servidor.' })
+        }
+        passwordEncrypted = encryptSecret(input.password, process.env.SETTINGS_ENCRYPTION_KEY)
+      } else if (!passwordEncrypted) {
+        await databaseClient.query('ROLLBACK')
+        return response.status(422).json({ message: 'Ingresa la contraseña SMTP.' })
+      }
+      smtp = { host: input.host, port: input.port, secure: input.secure, user: input.user, from: input.from, passwordEncrypted }
+      changed.push('smtp')
+    }
+    if (current.verifyAccountsByEmail !== body.verifyAccountsByEmail) changed.push('verifyAccountsByEmail')
+    if (Boolean(current.notificationEmailsEnabled) !== body.notificationEmailsEnabled) changed.push('notificationEmailsEnabled')
+    if (!current.notificationEmailsEnabled && body.notificationEmailsEnabled) {
+      // Nunca se envía el backlog histórico ni lo encolado mientras el envío estaba apagado.
+      await databaseClient.query(
+        `UPDATE titulacion.cola_correos_notificacion
+         SET estado = 'CANCELADO', error_ultimo_intento = 'Encolado mientras el envío estaba desactivado.'
+         WHERE estado = 'PENDIENTE'`,
+      )
+    }
+    await databaseClient.query(
+      `UPDATE titulacion.configuracion_sistema
+       SET valor = $1::jsonb, actualizado_en = now(), actualizado_por_usuario_id = $2
+       WHERE clave = 'correo'`,
+      [JSON.stringify({ smtp, verifyAccountsByEmail: body.verifyAccountsByEmail, notificationEmailsEnabled: body.notificationEmailsEnabled }), request.session.usuario_id],
+    )
+    await recordAudit(databaseClient, request.session, {
+      action: 'ACTUALIZAR_CONFIGURACION_CORREO',
+      entity: 'configuracion_sistema',
+      detail: { changed, passwordChanged: Boolean(input?.password) },
+    })
+    await databaseClient.query('COMMIT')
+    return response.json(await mailSettingsPayload())
+  } catch (error) {
+    if (databaseClient) await databaseClient.query('ROLLBACK').catch(() => undefined)
+    return next(error)
+  } finally {
+    databaseClient?.release()
+  }
+})
+
+app.post('/api/admin/settings/email/test', requireAdministrator, async (request, response, next) => {
+  try {
+    await initializeServerless()
+    let to = text(request.body?.to).toLowerCase()
+    if (!to) to = (await pool.query(`SELECT lower(correo) AS correo FROM titulacion.usuarios WHERE id = $1`, [request.session.usuario_id])).rows[0].correo
+    if (!isEmail(to) || to.length > 255) return response.status(422).json({ message: 'Ingresa un correo de destino válido.' })
+    const mailer = await getMailer()
+    if (!mailer) return response.status(503).json({ message: 'No hay un servidor SMTP configurado.' })
+    try {
+      await mailer.sendMail({
+        to,
+        subject: 'Prueba de correo de Seguimiento de Titulación',
+        text: 'Este es un correo de prueba. La configuración SMTP funciona correctamente.',
+        html: '<p>Este es un correo de prueba. La configuración SMTP funciona correctamente.</p>',
+      })
+    } catch (error) {
+      console.error('[mail] Falló el correo de prueba:', error?.code ?? 'ERROR')
+      return response.status(502).json({ message: 'El servidor SMTP rechazó o no pudo enviar el correo de prueba.', code: error?.code ?? 'ERROR' })
+    }
+    await recordAudit(pool, request.session, { action: 'PROBAR_CORREO', entity: 'configuracion_sistema', detail: { to, source: mailer.source } })
+    return response.json({ message: `Correo de prueba enviado a ${to}.`, source: mailer.source })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/admin/registration-requests', requireAdministrator, async (_request, response, next) => {
+  try {
+    await initializeServerless()
+    const requests = await pool.query(
+      `SELECT u.id, u.nombres, u.apellidos, u.correo, u.registro_solicitado_en, c.nombre AS carrera
+       FROM titulacion.usuarios u
+       LEFT JOIN titulacion.estudiantes e ON e.usuario_id = u.id
+       LEFT JOIN titulacion.carreras c ON c.id = e.carrera_id
+       WHERE ${pendingRegistrationSql}
+       ORDER BY u.registro_solicitado_en ASC
+       LIMIT 200`,
+    )
+    return response.json({
+      requests: requests.rows.map((row) => ({
+        id: row.id,
+        fullName: `${row.nombres} ${row.apellidos}`.trim(),
+        email: row.correo,
+        requestedRole: accountKind(row.correo) === 'ESTUDIANTE' ? 'ESTUDIANTE' : 'DOCENTE',
+        career: row.carrera ?? null,
+        requestedAt: row.registro_solicitado_en,
+      })),
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+async function resolveRegistrationRequest(request, response, next, approve) {
+  let databaseClient = null
+  try {
+    await initializeServerless()
+    const userId = request.params.userId
+    if (!isUuid(userId)) return response.status(404).json({ message: 'La solicitud ya no está pendiente.' })
+    databaseClient = await pool.connect()
+    await databaseClient.query('BEGIN')
+    const target = await databaseClient.query(
+      `SELECT u.id, u.nombres, u.apellidos, u.correo
+       FROM titulacion.usuarios u
+       WHERE u.id = $1 AND ${pendingRegistrationSql}
+       FOR UPDATE`,
+      [userId],
+    )
+    const user = target.rows[0]
+    if (!user) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(404).json({ message: 'La solicitud ya no está pendiente.' })
+    }
+    const requestedRole = accountKind(user.correo) === 'ESTUDIANTE' ? 'ESTUDIANTE' : 'DOCENTE'
+    await databaseClient.query(
+      approve
+        ? `UPDATE titulacion.usuarios SET activo = true, email_confirmado_en = now(), actualizado_en = now() WHERE id = $1`
+        : `UPDATE titulacion.usuarios SET registro_rechazado_en = now(), actualizado_en = now() WHERE id = $1`,
+      [userId],
+    )
+    await databaseClient.query(
+      `UPDATE titulacion.email_confirmation_tokens SET usado_en = now() WHERE usuario_id = $1 AND usado_en IS NULL`,
+      [userId],
+    )
+    if (!approve) {
+      // El re-registro reactiva estas filas.
+      await databaseClient.query(`UPDATE titulacion.usuario_roles SET activo = false, retirado_en = COALESCE(retirado_en, now()) WHERE usuario_id = $1 AND activo`, [userId])
+      await databaseClient.query(`UPDATE titulacion.estudiantes SET activo = false WHERE usuario_id = $1`, [userId])
+      await databaseClient.query(`UPDATE titulacion.docentes SET activo = false WHERE usuario_id = $1`, [userId])
+    }
+    if (approve && requestedRole === 'ESTUDIANTE') {
+      await createNotification(databaseClient, {
+        userId,
+        recipientEmail: user.correo,
+        type: 'REGISTRO_APROBADO',
+        title: 'Registro aprobado',
+        message: 'Administración aprobó tu registro. Ya puedes iniciar sesión.',
+        link: '/student',
+        queueEmail: true,
+      })
+    }
+    await recordAudit(databaseClient, request.session, {
+      action: approve ? 'APROBAR_REGISTRO' : 'RECHAZAR_REGISTRO',
+      entity: 'usuarios',
+      entityId: userId,
+      detail: { email: user.correo, requestedRole },
+    })
+    await databaseClient.query('COMMIT')
+    if (!approve) return response.json({ message: 'La solicitud fue rechazada.' })
+    const fullName = `${user.nombres} ${user.apellidos}`.trim()
+    return response.json(requestedRole === 'ESTUDIANTE'
+      ? { message: 'El registro fue aprobado. El estudiante ya puede iniciar sesión.', nextStep: 'LOGIN' }
+      : { message: 'El registro fue aprobado. Asigna los roles del docente.', nextStep: 'ASSIGN_ROLES', teacher: { id: userId, fullName, email: user.correo } })
+  } catch (error) {
+    if (databaseClient) await databaseClient.query('ROLLBACK').catch(() => undefined)
+    return next(error)
+  } finally {
+    databaseClient?.release()
+  }
+}
+
+app.post('/api/admin/registration-requests/:userId/approve', requireAdministrator, (request, response, next) => resolveRegistrationRequest(request, response, next, true))
+app.post('/api/admin/registration-requests/:userId/reject', requireAdministrator, (request, response, next) => resolveRegistrationRequest(request, response, next, false))
 
 app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, async (request, response, next) => {
   const databaseClient = await pool.connect()
@@ -2889,6 +3252,7 @@ app.get('/api/admin/dashboard', requireAdministrator, async (request, response, 
       pendingReviewStarts: total.pendingReviewStarts + (project.reviewRoundCount === 0 && !project.isFinal ? 1 : 0),
     }), { total: 0, registered: 0, inReview: 0, observed: 0, pendingReviewStarts: 0 })
     summary.newTeachers = pendingTeachers.rows.length
+    summary.pendingRegistrations = Number((await pool.query(`SELECT count(*) AS total FROM titulacion.usuarios u WHERE ${pendingRegistrationSql}`)).rows[0].total)
 
     return response.json({
       user: sanitizeUser(request.session),
@@ -5828,6 +6192,7 @@ if (!process.env.VERCEL && isMainModule) {
     void runPendingReviewReminders().catch((error) => console.error('No fue posible enviar los recordatorios de revisión:', error))
     void processPendingPushDeliveries().catch((error) => console.error('No fue posible procesar entregas Web Push:', error))
     setInterval(() => { void processPendingPushDeliveries().catch(() => console.error('Reintento Web Push pendiente.')) }, 60000).unref()
+    setInterval(() => { void processPendingEmails({ limit: 20 }).catch(() => console.error('Reintento de correos pendiente.')) }, 60000).unref()
     setInterval(() => {
       void runPendingReviewReminders().catch((error) => console.error('No fue posible enviar los recordatorios de revisión:', error))
       void processPendingPushDeliveries().catch((error) => console.error('No fue posible procesar entregas Web Push:', error))

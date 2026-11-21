@@ -111,7 +111,7 @@ type AppNotification = {
   readAt: string | null
   createdAt: string
 }
-type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes'
+type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes' | '/admin/solicitudes-registro' | '/admin/configuracion'
 type NotificationTarget = { destination: NotificationDestination; projectId: string | null; type: string }
 type TutorDashboard = {
   user: TutorUser
@@ -182,7 +182,7 @@ type AdminProject = {
 }
 type AdminDashboard = {
   user: AdministratorUser
-  summary: { total: number; registered: number; inReview: number; observed: number; pendingReviewStarts: number; newTeachers: number }
+  summary: { total: number; registered: number; inReview: number; observed: number; pendingReviewStarts: number; newTeachers: number; pendingRegistrations: number }
   statuses: { code: string; name: string }[]
   projects: AdminProject[]
   pendingReviewStarts: AdminProject[]
@@ -231,7 +231,7 @@ type AdminUsersResponse = {
 type ProjectCatalog = {
   managements: { id: string; code: string; name: string; careerId: string }[]
   modalities: { id: string; code: string; name: string; careerId: string }[]
-  students: { id: string; name: string; registration: string; careerId: string; career: string }[]
+  students: { id: string; name: string; registration: string | null; careerId: string; career: string }[]
 }
 type AdminStaff = { id: string; name: string; email: string; roles: ('TUTOR' | 'REVISOR')[] }
 type AdminAssignment = {
@@ -373,7 +373,7 @@ function notificationDestination(notification: AppNotification, activeRole: Role
     : link?.startsWith('/proyectos/') ? notification.type === 'REVISION' ? '/documentos' : '/student'
     : link === '/tutor' && ['REVISION_TUTOR_ASIGNADA', 'REVISION_TUTOR_REASIGNADA', 'DEFENSA_PRIVADA_ASIGNADA', 'DEFENSA_PUBLICA_ASIGNADA'].includes(notification.type) ? '/tutor/proyectos'
     : link
-  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes']
+  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes', '/admin/solicitudes-registro', '/admin/configuracion']
   if (!destinations.includes(normalized as NotificationDestination)) return fallback
   const destination = normalized as NotificationDestination
   const destinationRole = destination.startsWith('/tutor') ? 'TUTOR' : destination.startsWith('/revisor') ? 'REVISOR' : destination.startsWith('/admin') ? 'ADMINISTRADOR' : 'ESTUDIANTE'
@@ -509,7 +509,7 @@ function SessionActions({ user, notifications, unreadCount, isSwitching, onRoleC
 }
 
 function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () => Promise<void>; onPasswordReset: () => void }) {
-  const [view, setView] = useState<'login' | 'signup' | 'confirmation-pending' | 'role-assignment-pending' | 'password-recovery' | 'password-reset'>('login')
+  const [view, setView] = useState<'login' | 'signup' | 'confirmation-pending' | 'approval-pending' | 'role-assignment-pending' | 'password-recovery' | 'password-reset'>('login')
   useEffect(() => { window.scrollTo(0, 0) }, [view])
   const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
@@ -644,7 +644,7 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
     setMessage('')
     setIsSubmitting(true)
     try {
-      const result = await api<{ message: string }>('/api/auth/register', {
+      const result = await api<{ message: string; pendingApproval?: boolean }>('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -658,8 +658,8 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
       })
       resetRegistration()
       setPendingConfirmationEmail(email)
-      setView('confirmation-pending')
-      setMessage(result.message)
+      setView(result.pendingApproval ? 'approval-pending' : 'confirmation-pending')
+      setMessage(result.pendingApproval ? '' : result.message)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'No fue posible crear la cuenta.')
     } finally {
@@ -776,11 +776,19 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
           <div className="mobile-brand"><BrandLogo /><strong>UNIVALLE</strong></div>
           <header className="form-heading">
             <p className="eyebrow">Acceso al sistema</p>
-            <h2>{view === 'signup' ? 'Crea tu cuenta' : view === 'confirmation-pending' ? 'Confirma tu correo' : view === 'role-assignment-pending' ? 'Roles pendientes' : view === 'password-recovery' ? 'Recupera tu acceso' : view === 'password-reset' ? 'Nueva contraseña' : 'Bienvenido'}</h2>
-            <p>{view === 'signup' ? 'Te enviaremos un enlace para confirmar tu correo institucional.' : view === 'confirmation-pending' ? 'Tu cuenta se activará cuando confirmes el enlace enviado.' : view === 'role-assignment-pending' ? 'Tu correo fue confirmado y tu solicitud ya fue enviada a Administración.' : view === 'password-recovery' ? 'Te enviaremos un enlace a tu correo institucional.' : view === 'password-reset' ? 'Define una contraseña nueva y segura para continuar.' : 'Ingresa con tus credenciales institucionales.'}</p>
+            <h2>{view === 'signup' ? 'Crea tu cuenta' : view === 'confirmation-pending' ? 'Confirma tu correo' : view === 'approval-pending' ? 'Solicitud enviada' : view === 'role-assignment-pending' ? 'Roles pendientes' : view === 'password-recovery' ? 'Recupera tu acceso' : view === 'password-reset' ? 'Nueva contraseña' : 'Bienvenido'}</h2>
+            <p>{view === 'signup' ? 'Te enviaremos un enlace para confirmar tu correo institucional.' : view === 'confirmation-pending' ? 'Tu cuenta se activará cuando confirmes el enlace enviado.' : view === 'approval-pending' ? 'Administración revisará tu registro.' : view === 'role-assignment-pending' ? 'Tu correo fue confirmado y tu solicitud ya fue enviada a Administración.' : view === 'password-recovery' ? 'Te enviaremos un enlace a tu correo institucional.' : view === 'password-reset' ? 'Define una contraseña nueva y segura para continuar.' : 'Ingresa con tus credenciales institucionales.'}</p>
           </header>
 
-          {view === 'confirmation-pending' ? (
+          {view === 'approval-pending' ? (
+            <section className="confirmation-pending role-assignment-pending" aria-live="polite">
+              <span className="confirmation-icon"><Icon name="check" /></span>
+              <h3>Pendiente de aprobación por Administración</h3>
+              <p>Tu solicitud de registro para <strong>{pendingConfirmationEmail}</strong> fue enviada.</p>
+              <p className="confirmation-tip">Podrás iniciar sesión cuando Administración la apruebe.</p>
+              <button className="text-button" onClick={() => { setMessage(''); setView('login') }} type="button">Volver a iniciar sesión</button>
+            </section>
+          ) : view === 'confirmation-pending' ? (
             <section className="confirmation-pending" aria-live="polite">
               <span className="confirmation-icon"><Icon name="check" /></span>
               <h3>Esperando confirmación por email</h3>
@@ -2026,7 +2034,6 @@ type AdminUserInput = {
   roles: RoleCode[]
   active: boolean
   careerId: string
-  registration: string
   teacherCode: string
   specialty: string
 }
@@ -2034,7 +2041,7 @@ type AdminUserInput = {
 function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: AdminUser | null; roles: { code: RoleCode; name: string }[]; careers: { id: string; code: string; name: string }[]; onCancel: () => void; onSave: (payload: AdminUserInput) => Promise<void> }) {
   const [form, setForm] = useState<AdminUserInput>({
     firstName: user?.firstName ?? '', lastName: user?.lastName ?? '', email: user?.email ?? '', phone: user?.phone ?? '', password: '',
-    roles: user?.roles ?? ['ESTUDIANTE'], active: user?.active ?? true, careerId: user?.careerId ?? '', registration: user?.registration ?? '', teacherCode: user?.teacherCode ?? '', specialty: user?.specialty ?? '',
+    roles: user?.roles ?? ['ESTUDIANTE'], active: user?.active ?? true, careerId: user?.careerId ?? '', teacherCode: user?.teacherCode ?? '', specialty: user?.specialty ?? '',
   })
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -2083,7 +2090,6 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
     </div>
     <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div>{roles.map((role) => <label className={`admin-role-check role-${role.code.toLowerCase()}`} key={role.code}><input checked={form.roles.includes(role.code)} disabled={isSubmitting} onChange={() => toggleRole(role.code)} type="checkbox" /><span>{role.name}</span></label>)}</div><small>Estudiante puede combinarse con Administrador. Tutor, Revisor y Administrador pueden combinarse entre sí.</small></fieldset>
     {needsStudent && <label className="form-field"><span>Carrera <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, careerId: event.target.value }))} required value={form.careerId}><option value="">Selecciona una carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></label>}
-    {needsStudent && <label className="form-field"><span>Matrícula / registro universitario <b>*</b></span><input disabled={isSubmitting} minLength={4} onChange={(event) => setForm((current) => ({ ...current, registration: event.target.value }))} required value={form.registration} /></label>}
     {message && <p className="student-message is-visible tutor-message">{message}</p>}
     <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={onCancel} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting || form.roles.length === 0} type="submit">{isSubmitting ? 'Guardando…' : user ? 'Guardar cambios' : 'Crear usuario'}</button></div>
   </form>
@@ -2174,7 +2180,7 @@ function AdminProjectCreateForm({ catalog, onCancel, onSave }: { catalog: Projec
   return <form className="admin-operation-card admin-project-create" onSubmit={(event) => void submit(event)}>
     <div className="admin-operation-heading"><Icon name="plus" /><div><p>NUEVO PROYECTO</p><h2>Registro administrativo</h2></div></div>
     <p>Registra un proyecto con su perfil inicial y estudiante principal. Luego podrás asignar tutor y revisores desde su ficha.</p>
-    <label className="form-field"><span>Estudiante principal <b>*</b></span><select disabled={isSubmitting} onChange={(event) => chooseStudent(event.target.value)} required value={studentId}><option value="">Selecciona un estudiante sin proyecto activo</option>{catalog.students.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.registration} · {item.career}</option>)}</select></label>
+    <label className="form-field"><span>Estudiante principal <b>*</b></span><select disabled={isSubmitting} onChange={(event) => chooseStudent(event.target.value)} required value={studentId}><option value="">Selecciona un estudiante sin proyecto activo</option>{catalog.students.map((item) => <option key={item.id} value={item.id}>{[item.name, item.registration, item.career].filter(Boolean).join(' · ')}</option>)}</select></label>
     <div className="admin-user-form-grid"><label className="form-field"><span>Gestión <b>*</b></span><select disabled={isSubmitting || !student} onChange={(event) => setManagementId(event.target.value)} required value={managementId}><option value="">Selecciona una gestión</option>{managements.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="form-field"><span>Modalidad <b>*</b></span><select disabled={isSubmitting || !student} onChange={(event) => setModalityId(event.target.value)} required value={modalityId}><option value="">Selecciona una modalidad</option>{modalities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>
     <label className="form-field"><span>Título tentativo <b>*</b></span><input disabled={isSubmitting} minLength={10} onChange={(event) => setTitle(event.target.value)} required value={title} /></label>
     <label className="form-field"><span>Descripción <b>*</b></span><textarea disabled={isSubmitting} minLength={20} onChange={(event) => setDescription(event.target.value)} required rows={3} value={description} /></label>
@@ -2186,8 +2192,173 @@ function AdminProjectCreateForm({ catalog, onCancel, onSave }: { catalog: Projec
   </form>
 }
 
+type RegistrationRequest = { id: string; fullName: string; email: string; requestedRole: 'ESTUDIANTE' | 'DOCENTE'; career: string | null; requestedAt: string }
+
+function AdminRegistrationRequests({ onChanged, onMessage, onTeacherApproved }: { onChanged: () => Promise<void>; onMessage: (message: string) => void; onTeacherApproved: (teacher: PendingTeacher) => void }) {
+  const [requests, setRequests] = useState<RegistrationRequest[] | null>(null)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState('')
+  const [rejecting, setRejecting] = useState<RegistrationRequest | null>(null)
+
+  async function load() {
+    setError('')
+    try {
+      setRequests((await api<{ requests: RegistrationRequest[] }>('/api/admin/registration-requests')).requests)
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'No fue posible cargar las solicitudes.')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function resolve(request: RegistrationRequest, action: 'approve' | 'reject') {
+    setBusyId(request.id)
+    setRejecting(null)
+    onMessage('')
+    try {
+      const result = await api<{ message: string; nextStep?: 'LOGIN' | 'ASSIGN_ROLES'; teacher?: { id: string; fullName: string; email: string } }>(`/api/admin/registration-requests/${request.id}/${action}`, { method: 'POST' })
+      onMessage(result.message)
+      await Promise.all([load(), onChanged()])
+      if (result.nextStep === 'ASSIGN_ROLES' && result.teacher) onTeacherApproved({ ...result.teacher, firstName: '', lastName: '', createdAt: request.requestedAt, confirmedAt: new Date().toISOString() })
+    } catch (actionError) {
+      onMessage(actionError instanceof Error ? actionError.message : 'No fue posible resolver la solicitud.')
+      await load()
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  if (error) return <section className="tutor-empty" role="alert"><Icon name="bell" /><strong>{error}</strong><button className="secondary-button" onClick={() => void load()} type="button">Reintentar</button></section>
+  if (!requests) return <section className="documents-loading">Cargando solicitudes…</section>
+  return <>
+    {requests.length > 0 ? <div className="admin-pending-teacher-list">{requests.map((request) => <article className="admin-pending-teacher" key={request.id}>
+      <div><span className="admin-status status-observado">{request.requestedRole === 'ESTUDIANTE' ? 'Estudiante' : 'Docente'}</span><h2>{request.fullName}</h2><p>{request.email}</p><small>Carrera: {request.career ?? '—'} · Solicitado: {formatDate(request.requestedAt)}</small></div>
+      <div className="tutor-actions"><button className="secondary-button" disabled={busyId === request.id} onClick={() => setRejecting(request)} type="button">Rechazar</button><button className="primary-button" disabled={busyId === request.id} onClick={() => void resolve(request, 'approve')} type="button">Aprobar</button></div>
+    </article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay solicitudes pendientes.</strong><span>Los registros nuevos aparecerán aquí hasta que los apruebes o rechaces.</span></section>}
+    {rejecting && <Modal className="notification-history-dialog" label="Confirmar rechazo" onClose={() => setRejecting(null)}>
+      <h2>Rechazar solicitud</h2>
+      <p>Se rechazará el registro de <strong>{rejecting.fullName}</strong> ({rejecting.email}). La persona podrá volver a registrarse con el mismo correo.</p>
+      <div className="tutor-actions"><button className="secondary-button" onClick={() => setRejecting(null)} type="button">Cancelar</button><button className="danger-button" onClick={() => void resolve(rejecting, 'reject')} type="button">Rechazar solicitud</button></div>
+    </Modal>}
+  </>
+}
+
+type MailSettingsResponse = {
+  smtp: { host: string; port: number; secure: boolean; user: string; from: string; passwordConfigured: boolean; passwordReadable: boolean } | null
+  source: 'DATABASE' | 'ENVIRONMENT' | 'NONE'
+  verifyAccountsByEmail: boolean
+  notificationEmailsEnabled: boolean
+  encryptionAvailable: boolean
+  queue: { pending: number; error: number; sentLast24h: number }
+}
+
+function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void }) {
+  const [settings, setSettings] = useState<MailSettingsResponse | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('587')
+  const [secure, setSecure] = useState(false)
+  const [user, setUser] = useState('')
+  const [from, setFrom] = useState('')
+  const [password, setPassword] = useState('')
+  const [verify, setVerify] = useState(true)
+  const [notify, setNotify] = useState(false)
+  const [testTo, setTestTo] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+
+  function apply(payload: MailSettingsResponse) {
+    setSettings(payload)
+    setHost(payload.smtp?.host ?? '')
+    setPort(String(payload.smtp?.port ?? 587))
+    setSecure(payload.smtp?.secure ?? false)
+    setUser(payload.smtp?.user ?? '')
+    setFrom(payload.smtp?.from ?? '')
+    setPassword('')
+    setVerify(payload.verifyAccountsByEmail)
+    setNotify(payload.notificationEmailsEnabled)
+  }
+
+  async function load() {
+    setLoadError('')
+    try {
+      apply(await api<MailSettingsResponse>('/api/admin/settings/email'))
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'No fue posible cargar la configuración.')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setBusy(true)
+    setStatus('')
+    onMessage('')
+    try {
+      const smtp = host.trim() ? { host: host.trim(), port: Number(port), secure, user: user.trim(), from: from.trim(), ...(password ? { password } : {}) } : undefined
+      apply(await api<MailSettingsResponse>('/api/admin/settings/email', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ smtp, verifyAccountsByEmail: verify, notificationEmailsEnabled: notify }),
+      }))
+      setStatus('Configuración guardada.')
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'No fue posible guardar la configuración.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true)
+    setStatus('')
+    try {
+      const result = await api<{ message: string }>('/api/admin/settings/email/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(testTo.trim() ? { to: testTo.trim() } : {}),
+      })
+      setStatus(result.message)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'No fue posible enviar el correo de prueba.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (loadError) return <section className="tutor-empty" role="alert"><Icon name="bell" /><strong>{loadError}</strong><button className="secondary-button" onClick={() => void load()} type="button">Reintentar</button></section>
+  if (!settings) return <section className="documents-loading">Cargando configuración…</section>
+  const sourceLabel = settings.source === 'DATABASE' ? 'Configuración guardada en el sistema' : settings.source === 'ENVIRONMENT' ? 'Variables de entorno del servidor' : 'Sin servidor configurado'
+  return <form className="admin-operation-card" onSubmit={(event) => void save(event)}>
+    <div className="admin-operation-heading"><Icon name="file" /><div><p>CORREO</p><h2>Servidor SMTP</h2></div></div>
+    <p>Origen activo: <strong>{sourceLabel}</strong>. Cola de notificaciones: {settings.queue.pending} pendientes, {settings.queue.error} con error, {settings.queue.sentLast24h} enviados en 24 h.</p>
+    {!settings.encryptionAvailable && <p className="student-message is-visible tutor-message">El servidor no tiene SETTINGS_ENCRYPTION_KEY: no se puede guardar una contraseña nueva.</p>}
+    {settings.smtp?.passwordConfigured && !settings.smtp.passwordReadable && <p className="student-message is-visible tutor-message">La contraseña guardada no se puede leer. Vuelve a escribirla y guarda.</p>}
+    <div className="admin-defense-form-fields">
+      <label className="form-field" htmlFor="smtp-host"><span>Servidor (host)</span><input id="smtp-host" onChange={(event) => setHost(event.target.value)} value={host} /></label>
+      <label className="form-field" htmlFor="smtp-port"><span>Puerto</span><input id="smtp-port" inputMode="numeric" onChange={(event) => setPort(event.target.value)} value={port} /></label>
+      <label className="admin-role-check" htmlFor="smtp-secure"><input checked={secure} id="smtp-secure" onChange={(event) => setSecure(event.target.checked)} type="checkbox" /><span>Conexión segura (SSL/TLS)</span></label>
+      <label className="form-field" htmlFor="smtp-user"><span>Usuario</span><input autoComplete="off" id="smtp-user" onChange={(event) => setUser(event.target.value)} value={user} /></label>
+      <label className="form-field" htmlFor="smtp-from"><span>Remitente</span><input id="smtp-from" onChange={(event) => setFrom(event.target.value)} placeholder="STIT <no-reply@univalle.edu>" value={from} /></label>
+      <label className="form-field" htmlFor="smtp-password"><span>Contraseña</span><input autoComplete="new-password" id="smtp-password" onChange={(event) => setPassword(event.target.value)} placeholder={settings.smtp?.passwordConfigured ? 'Configurada — deja vacío para no cambiarla' : ''} type="password" value={password} /></label>
+    </div>
+    <div className="admin-operation-heading"><Icon name="check" /><div><p>REGLAS</p><h2>Comportamiento</h2></div></div>
+    <label className="admin-role-check" htmlFor="switch-verify"><input checked={verify} id="switch-verify" onChange={(event) => setVerify(event.target.checked)} type="checkbox" /><span>Comprobación de cuentas por correo</span></label>
+    <p>Desactivada, todo autorregistro queda pendiente hasta que Administración lo apruebe en Solicitudes de registro.</p>
+    <label className="admin-role-check" htmlFor="switch-notify"><input checked={notify} id="switch-notify" onChange={(event) => setNotify(event.target.checked)} type="checkbox" /><span>Enviar correos de notificación</span></label>
+    <p>Al activarlo se descartan los correos de notificación acumulados mientras estaba apagado.</p>
+    {status && <p className="student-message is-visible tutor-message" role="status">{status}</p>}
+    <div className="tutor-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? 'Procesando…' : 'Guardar'}</button></div>
+    <div className="admin-defense-form-fields">
+      <label className="form-field" htmlFor="smtp-test-to"><span>Enviar correo de prueba a (opcional)</span><input id="smtp-test-to" onChange={(event) => setTestTo(event.target.value)} placeholder="Por defecto, tu correo" type="email" value={testTo} /></label>
+    </div>
+    <div className="tutor-actions"><button className="secondary-button" disabled={busy} onClick={() => void sendTest()} type="button">Enviar correo de prueba</button></div>
+  </form>
+}
+
 function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: AdminDashboard; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
-  const [view, setView] = useState<'home' | 'projects' | 'review-starts' | 'new-teachers' | 'defenses-private' | 'defenses-public' | 'users'>('home')
+  const [view, setView] = useState<'home' | 'projects' | 'review-starts' | 'new-teachers' | 'registration-requests' | 'settings' | 'defenses-private' | 'defenses-public' | 'users'>('home')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState('')
@@ -2215,13 +2386,19 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
     return matchesSearch && matchesRole && matchesStatus
   })
   const isDefenseView = view === 'defenses-private' || view === 'defenses-public'
-  const heading = view === 'home' ? 'Inicio' : view === 'projects' ? 'Proyectos' : view === 'review-starts' ? 'Revisiones por iniciar' : view === 'new-teachers' ? 'Nuevos docentes' : view === 'defenses-private' ? 'Defensas privadas' : view === 'defenses-public' ? 'Defensas públicas' : 'Usuarios'
+  const heading = view === 'home' ? 'Inicio' : view === 'projects' ? 'Proyectos' : view === 'review-starts' ? 'Revisiones por iniciar' : view === 'new-teachers' ? 'Nuevos docentes' : view === 'defenses-private' ? 'Defensas privadas' : view === 'defenses-public' ? 'Defensas públicas' : view === 'registration-requests' ? 'Solicitudes de registro' : view === 'settings' ? 'Configuración' : 'Usuarios'
 
   useEffect(() => {
     if (!navigationTarget) return
     if (navigationTarget.projectId) {
       setSelectedProjectId(navigationTarget.projectId)
       setView('projects')
+    } else if (navigationTarget.destination === '/admin/solicitudes-registro') {
+      setSelectedProjectId('')
+      setView('registration-requests')
+    } else if (navigationTarget.destination === '/admin/configuracion') {
+      setSelectedProjectId('')
+      setView('settings')
     } else if (navigationTarget.destination === '/admin/nuevos-docentes') {
       setSelectedProjectId('')
       setView('new-teachers')
@@ -2346,9 +2523,11 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
           <button className={view === 'home' ? 'is-active' : ''} onClick={() => setView('home')} type="button"><Icon name="dashboard" /><span>Inicio</span></button>
           <button className={view === 'review-starts' ? 'is-active' : ''} onClick={() => setView('review-starts')} type="button"><Icon name="bell" /><span>Por iniciar</span>{data.summary.pendingReviewStarts > 0 && <b className="nav-count">{data.summary.pendingReviewStarts}</b>}</button>
           <button className={view === 'new-teachers' ? 'is-active' : ''} onClick={() => setView('new-teachers')} type="button"><Icon name="user" /><span>Nuevos docentes</span>{data.summary.newTeachers > 0 && <b className="nav-count">{data.summary.newTeachers}</b>}</button>
+          <button className={view === 'registration-requests' ? 'is-active' : ''} onClick={() => setView('registration-requests')} type="button"><Icon name="clipboard" /><span>Solicitudes de registro</span>{data.summary.pendingRegistrations > 0 && <b className="nav-count">{data.summary.pendingRegistrations}</b>}</button>
           <button className={view === 'projects' ? 'is-active' : ''} onClick={() => setView('projects')} type="button"><Icon name="clipboard" /><span>Proyectos</span></button>
           <button className={isDefenseView ? 'is-active' : ''} onClick={() => setView('defenses-private')} type="button"><Icon name="file" /><span>Defensas</span></button>
           <button className={view === 'users' ? 'is-active' : ''} onClick={() => setView('users')} type="button"><Icon name="user" /><span>Usuarios</span></button>
+          <button className={view === 'settings' ? 'is-active' : ''} onClick={() => setView('settings')} type="button"><Icon name="file" /><span>Configuración</span></button>
         </nav>
       </div>
       <div className="sidebar-bottom"><button className="logout-button" onClick={() => void onLogout()} type="button"><Icon name="exit" />Cerrar sesión</button></div>
@@ -2358,9 +2537,9 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
       <header className="student-header"><div className="mobile-student-brand"><BrandLogo /><strong>UNIVALLE</strong></div>{sessionActions}</header>
       <div className="student-main admin-main">
         <div className="breadcrumb">Administración <span>/</span> {heading}</div>
-        <div className="student-title-row admin-title"><div><p className="eyebrow">Control operativo</p><h1>{heading}</h1><p>{view === 'home' ? 'Consulta el estado académico de los proyectos registrados en el sistema.' : view === 'projects' ? 'Crea, consulta, actualiza y anula proyectos con trazabilidad académica.' : view === 'review-starts' ? 'Completa el equipo evaluador y habilita la primera revisión de los perfiles pendientes.' : view === 'new-teachers' ? 'Docentes con correo confirmado que esperan la asignación de sus roles.' : isDefenseView ? 'Programa y consulta las convocatorias de defensas académicas.' : 'Gestiona todos los accesos, roles y perfiles académicos registrados en el sistema.'}</p></div>{view === 'projects' && <button className="primary-button admin-title-action" onClick={() => void openProjectCreate()} type="button"><Icon name="plus" />Nuevo proyecto</button>}{view === 'users' && <button className="primary-button admin-title-action" onClick={() => { setMessage(''); setEditingUser(null) }} type="button"><Icon name="plus" />Nuevo usuario</button>}</div>
+        <div className="student-title-row admin-title"><div><p className="eyebrow">Control operativo</p><h1>{heading}</h1><p>{view === 'home' ? 'Consulta el estado académico de los proyectos registrados en el sistema.' : view === 'projects' ? 'Crea, consulta, actualiza y anula proyectos con trazabilidad académica.' : view === 'review-starts' ? 'Completa el equipo evaluador y habilita la primera revisión de los perfiles pendientes.' : view === 'new-teachers' ? 'Docentes con correo confirmado que esperan la asignación de sus roles.' : view === 'registration-requests' ? 'Aprueba o rechaza los registros pendientes de personas que se inscribieron por su cuenta.' : view === 'settings' ? 'Servidor de correo y reglas de comprobación de cuentas.' : isDefenseView ? 'Programa y consulta las convocatorias de defensas académicas.' : 'Gestiona todos los accesos, roles y perfiles académicos registrados en el sistema.'}</p></div>{view === 'projects' && <button className="primary-button admin-title-action" onClick={() => void openProjectCreate()} type="button"><Icon name="plus" />Nuevo proyecto</button>}{view === 'users' && <button className="primary-button admin-title-action" onClick={() => { setMessage(''); setEditingUser(null) }} type="button"><Icon name="plus" />Nuevo usuario</button>}</div>
 
-        {view === 'new-teachers' ? <section className="admin-stats admin-user-stats"><div className={data.summary.newTeachers > 0 ? 'requires-attention' : ''}><small>Docentes por asignar</small><strong>{data.summary.newTeachers}</strong><span>Con correo institucional confirmado.</span></div></section> : isDefenseView ? null : view !== 'users' ? <section className="admin-stats"><div><small>Proyectos registrados</small><strong>{data.summary.total}</strong><span>En el listado actual.</span></div><div className={data.summary.pendingReviewStarts > 0 ? 'requires-attention' : ''}><small>Por iniciar</small><strong>{data.summary.pendingReviewStarts}</strong><span>Requieren equipo o primera ronda.</span></div><div><small>En revisión</small><strong>{data.summary.inReview}</strong><span>Con proceso de revisión activo.</span></div><div><small>Observados</small><strong>{data.summary.observed}</strong><span>Esperan correcciones.</span></div></section> : <section className="admin-stats admin-user-stats"><div><small>Usuarios registrados</small><strong>{usersData?.summary.total ?? '—'}</strong><span>Hasta 250 resultados por consulta.</span></div><div><small>Accesos activos</small><strong>{usersData?.summary.active ?? '—'}</strong><span>Con ingreso habilitado.</span></div><div><small>Estudiantes</small><strong>{usersData?.summary.students ?? '—'}</strong><span>Con perfil estudiantil.</span></div><div><small>Docentes</small><strong>{usersData?.summary.staff ?? '—'}</strong><span>Tutores o revisores.</span></div></section>}
+        {view === 'registration-requests' || view === 'settings' ? null : view === 'new-teachers' ? <section className="admin-stats admin-user-stats"><div className={data.summary.newTeachers > 0 ? 'requires-attention' : ''}><small>Docentes por asignar</small><strong>{data.summary.newTeachers}</strong><span>Con correo institucional confirmado.</span></div></section> : isDefenseView ? null : view !== 'users' ? <section className="admin-stats"><div><small>Proyectos registrados</small><strong>{data.summary.total}</strong><span>En el listado actual.</span></div><div className={data.summary.pendingReviewStarts > 0 ? 'requires-attention' : ''}><small>Por iniciar</small><strong>{data.summary.pendingReviewStarts}</strong><span>Requieren equipo o primera ronda.</span></div><div><small>En revisión</small><strong>{data.summary.inReview}</strong><span>Con proceso de revisión activo.</span></div><div><small>Observados</small><strong>{data.summary.observed}</strong><span>Esperan correcciones.</span></div></section> : <section className="admin-stats admin-user-stats"><div><small>Usuarios registrados</small><strong>{usersData?.summary.total ?? '—'}</strong><span>Hasta 250 resultados por consulta.</span></div><div><small>Accesos activos</small><strong>{usersData?.summary.active ?? '—'}</strong><span>Con ingreso habilitado.</span></div><div><small>Estudiantes</small><strong>{usersData?.summary.students ?? '—'}</strong><span>Con perfil estudiantil.</span></div><div><small>Docentes</small><strong>{usersData?.summary.staff ?? '—'}</strong><span>Tutores o revisores.</span></div></section>}
 
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
 
@@ -2383,6 +2562,9 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
           {assigningTeacher && <PendingTeacherRoleForm onCancel={() => setAssigningTeacher(null)} onSave={(payload) => assignTeacherRoles(assigningTeacher, payload)} teacher={assigningTeacher} />}
           {data.newTeachers.length > 0 ? <div className="admin-pending-teacher-list">{data.newTeachers.map((teacher) => <article className="admin-pending-teacher" key={teacher.id}><div><span className="admin-status status-observado">Roles pendientes</span><h2>{teacher.fullName}</h2><p>{teacher.email}</p><small>Correo confirmado: {formatDate(teacher.confirmedAt)}</small></div><button className="primary-button" onClick={() => { setMessage(''); setAssigningTeacher(teacher) }} type="button">Asignar roles</button></article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay docentes pendientes de roles.</strong><span>Los nuevos docentes aparecerán aquí después de confirmar su correo institucional.</span></section>}
         </>}
+
+        {view === 'registration-requests' && <AdminRegistrationRequests onChanged={onRefresh} onMessage={setMessage} onTeacherApproved={(teacher) => { setView('new-teachers'); setAssigningTeacher(teacher) }} />}
+        {view === 'settings' && <AdminMailSettings onMessage={setMessage} />}
 
         {view === 'projects' && <>
           {isCreatingProject && (projectCatalog ? <AdminProjectCreateForm catalog={projectCatalog} onCancel={() => setIsCreatingProject(false)} onSave={createProject} /> : <section className="admin-operation-card"><p>Cargando estudiantes, gestiones y modalidades disponibles…</p></section>)}

@@ -17,6 +17,7 @@
     "qa:pwa:flow": "node server/qa-pwa-flow.mjs",
     "qa:pwa:worker": "node server/qa-pwa-worker.mjs",
     "qa:admin-users": "node server/qa-admin-users.mjs",
+    "qa:admin-settings": "node server/qa-admin-settings.mjs",
     "qa:tutor": "node server/qa-tutor-flow.mjs",
     "qa:reviewer": "node server/qa-reviewer-flow.mjs",
     "seed:demo": "node server/seed-demo-data.mjs",

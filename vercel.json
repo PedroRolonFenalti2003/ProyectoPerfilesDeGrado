@@ -1,7 +1,7 @@
 {
   "framework": "vite",
   "functions": {
-    "api/[...path].js": { "includeFiles": "database/20261023_pwa_sessions.sql" }
+    "api/[...path].js": { "includeFiles": "database/20261023_pwa_sessions.sql", "maxDuration": 60 }
   },
   "headers": [
     {
