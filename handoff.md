@@ -33,6 +33,13 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-21 · fuente Montserrat y fondo del login
+- Decisión del usuario: Montserrat (elegida entre 8 opciones) en toda la app, reemplaza Plus Jakarta Sans.
+- Login: foto de la Facultad de Informática y Electrónica (`src/assets/login-facultad.jpg`, 500x333) como fondo con capa guinda (0.62) y blur 2px; tarjeta blanca centrada sin cambios.
+- Fix: en "Ver historial de versiones" un nombre de archivo largo sin espacios se salía de la tarjeta en 390px (`overflow-wrap: anywhere`).
+- Verificado con Playwright: login 1280/390 sin scroll horizontal; recorrido de las 8 cuentas demo y escaneo de desbordes en 5 cuentas a 1280 y 390, sin hallazgos tras el fix.
+- Observado: tras el reinicio de datos, `configuracion_sistema.correo` no existe y el default es `verifyAccountsByEmail: true` sin SMTP (el usuario la tenía apagada). Pendiente de decisión del usuario.
+
 ### 2026-11-21 · animaciones de la interfaz
 - **Qué pasó:** animaciones sobrias solo con CSS (sin dependencias), guiadas por ui-ux-pro-max: tokens `--ease-out`, `--ease-in`, `--dur-fast/base/slow`; entrada de vista (fade + translateY) disparada con `key` por vista (no por datos, sin re-animar en refrescos); stagger corto en listas/tarjetas; login con entrada y crossfade entre sub-vistas; botones con transición de color, press y elevación solo en `hover:hover`; modales/diálogos, campana y menú de rol con entrada; badge con "pop" al cambiar; avisos con entrada; barra de fases dibujada con scaleX; pulso en "Cargando…". `prefers-reduced-motion: reduce` las desactiva.
 - **QA:** Playwright verificó animaciones activas y reducción de movimiento; se corrigió una key duplicada en el login (aviso de React). `e2e-full.js` 68/68; datos QA borrados, `seq_codigo_proyecto` reajustada, datos demo intactos.

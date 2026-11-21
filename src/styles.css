@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap');
 
 :root {
   --ease-out: cubic-bezier(.22, 1, .36, 1);
@@ -10,7 +10,7 @@
   --univalle-wine-dark: #75002f;
   color: #211a1b;
   background: #f8f6f5;
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif;
+  font-family: 'Montserrat', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif;
   line-height: 1.5;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -24,7 +24,8 @@ button, input, select, textarea { font: inherit; }
 
 button { cursor: pointer; }
 
-.login-page { align-items: center; background: #fbfaf9; display: flex; justify-content: center; min-height: 100dvh; padding: 32px 20px; }
+.login-page { align-items: center; background: var(--univalle-wine-dark); display: flex; isolation: isolate; justify-content: center; min-height: 100dvh; overflow: hidden; padding: 32px 20px; position: relative; }
+.login-page::before { background: linear-gradient(rgba(117, 0, 47, .62), rgba(159, 0, 67, .62)), url("./assets/login-facultad.jpg") center / cover no-repeat; content: ""; filter: blur(2px); inset: -6px; position: absolute; z-index: -1; }
 
 .brand-logo { border-radius: 6px; display: block; flex: 0 0 auto; height: 54px; object-fit: cover; width: 54px; }
 
@@ -304,7 +305,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .version-history li:last-child { border-bottom: 0; }
 .version-history li div { display: grid; gap: 4px; min-width: 0; }
 .version-history li strong { color: #5b4d51; font-size: 11px; }
-.version-history li span { color: #988c8f; font-size: 10px; line-height: 1.4; }
+.version-history li span { color: #988c8f; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .version-history a { color: var(--univalle-wine); padding: 4px; }
 .document-actions { align-items: center; display: flex; gap: 12px; padding: 15px clamp(18px, 3vw, 26px); }
 .document-actions small, .document-lock-note { color: #918487; font-size: 11px; line-height: 1.45; }
