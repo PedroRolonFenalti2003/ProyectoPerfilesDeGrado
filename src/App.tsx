@@ -74,7 +74,7 @@ type AdministratorUser = UserBase & {
 }
 type User = StudentUser | TutorUser | ReviewerUser | AdministratorUser
 type ReviewParticipant = { assignmentType: string; reviewer: string; decision: string; decidedAt: string | null }
-type DefenseSchedule = { available: boolean; scheduledAt: string | null; location: string | null }
+type DefenseSchedule = { available: boolean; scheduledAt: string | null; location: string | null; documentUploaded: boolean }
 type DefenseSchedules = { private: DefenseSchedule; public: DefenseSchedule }
 type TutorAssignment = {
   id: string
@@ -137,6 +137,7 @@ type ReviewerReview = {
   phase: string
   phaseCode: string
   status: string
+  statusCode?: string
   defenses: DefenseSchedules
   students: string
   registrations: string
@@ -156,7 +157,7 @@ type ReviewerDashboard = {
   summary: { pending: number; completed: number }
   pendingReviews: ReviewerReview[]
   completedReviews: ReviewerReview[]
-  defenseProjects: { projectId: string; code: string; title: string; phase: string; phaseCode: string; status: string; students: string; defenses: DefenseSchedules }[]
+  defenseProjects: { projectId: string; code: string; title: string; phase: string; phaseCode: string; status: string; statusCode?: string; students: string; defenses: DefenseSchedules }[]
   notifications: AppNotification[]
   unreadCount: number
 }
@@ -199,8 +200,10 @@ type AdminDefenseProject = {
   registeredAt: string
   scheduledAt: string | null
   location: string | null
+  documentUploaded: boolean
   isClosed: boolean
 }
+type AdminCalendarDefense = { projectId: string; code: string; title: string; students: string; type: 'PRIVADA' | 'PUBLICA'; scheduledAt: string; location: string; concluded: boolean }
 type AdminDefensesResponse = { type: 'PRIVADA' | 'PUBLICA'; projects: AdminDefenseProject[] }
 type PendingTeacher = { id: string; firstName: string; lastName: string; fullName: string; email: string; createdAt: string; confirmedAt: string }
 type AdminUser = {
@@ -855,31 +858,52 @@ function projectStatusPresentation(statusCode: string) {
 
 function defensePendingMessage(defenses: DefenseSchedules) {
   const pending = [
-    defenses.private.available && !defenses.private.scheduledAt ? 'la defensa privada' : '',
-    defenses.public.available && !defenses.public.scheduledAt ? 'la defensa pública' : '',
-  ].filter(Boolean)
-  if (pending.length === 0) return ''
-  return `Falta que Administración asigne fecha, hora y lugar para ${pending.join(' y ')}.`
+    { label: 'privada', schedule: defenses.private },
+    { label: 'pública', schedule: defenses.public },
+  ].filter((item) => item.schedule.available && !item.schedule.scheduledAt)
+  const missingDocument = pending.filter((item) => !item.schedule.documentUploaded).map((item) => item.label)
+  const waiting = pending.filter((item) => item.schedule.documentUploaded).map((item) => `la defensa ${item.label}`)
+  return [
+    missingDocument.length > 0 ? `Sube tu documento de defensa ${missingDocument.join(' y ')} desde Documentos; después Administración programará la defensa.` : '',
+    waiting.length > 0 ? `Falta que Administración asigne fecha, hora y lugar para ${waiting.join(' y ')}.` : '',
+  ].filter(Boolean).join(' ')
 }
 
-function DefenseScheduleStatus({ defenses }: { defenses: DefenseSchedules }) {
+function DefenseScheduleStatus({ defenses, forStudent = false }: { defenses: DefenseSchedules; forStudent?: boolean }) {
   const items = [
     { key: 'private', label: 'Defensa privada', schedule: defenses.private },
     { key: 'public', label: 'Defensa pública', schedule: defenses.public },
   ].filter((item) => item.schedule.available)
   if (items.length === 0) return null
-  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : 'Administración debe registrar la convocatoria.'}</span></article>)}</section>
+  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
+}
+
+const timelineSteps = [
+  { label: 'Perfil', detail: 'Registro' },
+  { label: 'Perfil', detail: 'Revisión' },
+  { label: 'Documento privado', detail: 'Lo sube el estudiante' },
+  { label: 'Defensa privada', detail: 'Dictamen' },
+  { label: 'Documento final', detail: 'Lo sube el estudiante' },
+  { label: 'Defensa pública', detail: 'Ratificación' },
+  { label: 'Cierre', detail: 'Titulación' },
+]
+
+function ProjectPhaseTimeline({ phaseCode, statusCode, defenses, inCard = false }: { phaseCode: string | null | undefined; statusCode: string | undefined; defenses: DefenseSchedules; inCard?: boolean }) {
+  const current = statusCode === 'FINALIZADO' ? 7
+    : phaseCode === 'REGISTRO' ? 0
+    : phaseCode === 'REVISION_PERFIL' ? 1
+    : phaseCode === 'DOCUMENTO_PRIVADO' ? (defenses.private.documentUploaded ? 3 : 2)
+    : phaseCode === 'DOCUMENTO_PUBLICO' ? (statusCode === 'APROBADO_INSTITUCIONAL' ? 6 : defenses.public.documentUploaded ? 5 : 4)
+    : phaseCode === 'CIERRE' ? 6
+    : -1
+  const Heading = inCard ? 'h3' : 'h2'
+  return <section className={`project-phase-timeline${inCard ? ' is-in-card' : ''}`} aria-label="Fases del proyecto"><Heading>Fases de titulación</Heading><ol>{timelineSteps.map((step, index) => <li aria-current={index === current ? 'step' : undefined} className={index < current ? 'is-complete' : index === current ? 'is-current' : ''} key={index}><span>{index < current ? '✓' : index + 1}</span><div><strong>{step.label}</strong><small>{index === current && (index === 2 || index === 4) ? `Pendiente: el estudiante debe subir el documento de defensa ${index === 2 ? 'privada' : 'pública'}` : step.detail}</small></div></li>)}</ol></section>
 }
 
 function ExistingProject({ project, message, rejectionReasons, reviewProgress }: { project: Project; message: string; rejectionReasons: ProjectRejectionReason[]; reviewProgress: Bootstrap['reviewProgress'] }) {
-  const [documentTypesDelivered, setDocumentTypesDelivered] = useState<string[]>([])
-  useEffect(() => {
-    if (!['EN_DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PUBLICO'].includes(project.statusCode)) return
-    api<{ documents: StudentDocument[] }>('/api/documents').then((result) => setDocumentTypesDelivered(result.documents.filter((document) => document.totalVersions > 0).map((document) => document.type))).catch(() => undefined)
-  }, [project.statusCode])
   const status = projectStatusPresentation(project.statusCode)
   const isPrivateStage = project.statusCode === 'EN_DOCUMENTO_PRIVADO'
-  if ((isPrivateStage || project.statusCode === 'EN_DOCUMENTO_PUBLICO') && documentTypesDelivered.includes(isPrivateStage ? 'DOCUMENTO_PRIVADO' : 'DOCUMENTO_PUBLICO')) {
+  if ((isPrivateStage || project.statusCode === 'EN_DOCUMENTO_PUBLICO') && (isPrivateStage ? project.defenses.private : project.defenses.public).documentUploaded) {
     const schedule = isPrivateStage ? project.defenses.private : project.defenses.public
     status.label = isPrivateStage ? 'Documento para defensa privada entregado' : 'Documento final entregado'
     status.message = 'Documento entregado. Está en revisión del tutor y los revisores.'
@@ -887,18 +911,13 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
   }
   const pending = reviewProgress.filter((item) => item.decision === 'PENDIENTE').map((item) => item.type === 'TUTOR' ? 'Revisión del tutor' : item.type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2')
   const defensePending = defensePendingMessage(project.defenses)
-  const phases = [
-    { code: 'REGISTRO', label: 'Perfil', detail: 'Registro' },
-    { code: 'REVISION_PERFIL', label: 'Perfil', detail: 'Revisión' },
-    { code: 'DOCUMENTO_PRIVADO', label: 'Defensa privada', detail: 'Documento y dictamen' },
-    { code: 'DOCUMENTO_PUBLICO', label: 'Defensa pública', detail: 'Documento final' },
-    { code: 'CIERRE', label: 'Cierre', detail: 'Titulación' },
-  ]
-  const activePhase = project.statusCode === 'FINALIZADO' ? phases.length : phases.findIndex((phase) => phase.code === project.phaseCode)
+  // El aviso de defensa ya pide subir el documento: evita repetir la misma instrucción.
+  if (defensePending && project.statusCode === 'EN_DOCUMENTO_PRIVADO' && !project.defenses.private.documentUploaded) status.message = 'Tu perfil fue aprobado.'
+  if (defensePending && project.statusCode === 'EN_DOCUMENTO_PUBLICO' && !project.defenses.public.documentUploaded) status.message = 'Tu documento de defensa privada fue aprobado.'
   return (
     <>
       <section className={`student-callout project-status-callout is-${status.tone}`}><Icon name="check" /><div><strong>{status.label}</strong><p>{message || status.message}{pending.length > 0 ? ` Falta: ${pending.join(', ')}.` : ''}{defensePending ? ` ${defensePending}` : ''}</p></div></section>
-      <section className="project-phase-timeline" aria-label="Fases del proyecto"><h2>Fases de titulación</h2><ol>{phases.map((phase, index) => <li className={index < activePhase ? 'is-complete' : index === activePhase ? 'is-current' : ''} key={phase.code}><span>{index < activePhase ? '✓' : index + 1}</span><div><strong>{phase.label}</strong><small>{phase.detail}</small></div></li>)}</ol></section>
+      <ProjectPhaseTimeline phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
       <section className="form-section project-summary">
         <div className="section-heading"><span>F1</span><div><h2>{project.title}</h2><p>Código de seguimiento: <strong>{project.code}</strong></p></div></div>
         <div className="project-summary-grid">
@@ -908,7 +927,7 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
           <div><small>Estado</small><strong className={`project-status-text is-${status.tone}`}>{status.label}</strong></div>
         </div>
         <div className="project-summary-copy"><small>Descripción</small><p>{project.description}</p><small>Objetivo general</small><p>{project.generalObjective}</p></div>
-        <DefenseScheduleStatus defenses={project.defenses} />
+        <DefenseScheduleStatus defenses={project.defenses} forStudent />
         {status.tone === 'rejected' && <section className="project-rejection-reasons"><div><h3>Motivos de rechazo</h3><span>Corrige cada punto desde Documentos antes de adjuntar una nueva versión.</span></div>{rejectionReasons.length === 0 ? <p className="project-rejection-empty">El perfil fue devuelto para correcciones. Revisa la sección Documentos para conocer el detalle.</p> : <div className="rejection-reason-list">{rejectionReasons.map((reason) => <article key={`${reason.reviewer}-${reason.roundNumber}`}><header><strong>{reason.reviewer}</strong><span>Ronda {reason.roundNumber} · V{reason.sourceVersion}</span></header>{reason.comment && <p className="rejection-general-comment">{reason.comment}</p>}{reason.observations.length > 0 && <ol>{reason.observations.map((observation) => <li key={observation.number}><b>{observation.number}</b><span>{observation.detail}</span></li>)}</ol>}</article>)}</div>}</section>}
       </section>
     </>
@@ -1246,7 +1265,7 @@ function HomeView({ data, onLogout, onProject, onDocuments, onRefresh, sessionAc
                   <section className="overview-card profile-card"><div className="overview-card-heading"><Icon name="file" /><div><p>Perfil del proyecto</p><h2>{overview.profile?.filename ?? 'Sin archivo'}</h2></div></div>{overview.profile?.version ? <><p className="overview-card-note">Versión {overview.profile.version} · {overview.profile.uploadedAt ? formatDate(overview.profile.uploadedAt) : 'Sin fecha disponible'}</p><a className="document-download" href={`/api/documents/${overview.profile.documentId}/download`}><Icon name="download" />Descargar perfil</a></> : null}</section>
                 </div>
 
-                <DefenseScheduleStatus defenses={project.defenses} />
+                <DefenseScheduleStatus defenses={project.defenses} forStudent />
 
                 <section className="overview-card objectives-card"><div className="overview-card-heading"><Icon name="clipboard" /><div><h2>Objetivos</h2></div></div><div className="general-objective"><small>Objetivo general</small><p>{project.generalObjective}</p></div>{overview.objectives.length > 0 && <ol className="overview-objectives">{overview.objectives.map((objective) => <li key={objective.number}><span>{objective.number}</span><p>{objective.description}</p></li>)}</ol>}</section>
 
@@ -1501,6 +1520,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
       {project.teamReviews.length > 0 && <ReviewProgress reviews={project.teamReviews} />}
       <div className="tutor-project-meta"><span><Icon name="user" />{project.students}</span><span><Icon name="clipboard" />{project.modality}</span><span><Icon name="check" />{project.phase} · {project.status}</span></div>
       <DefenseScheduleStatus defenses={project.defenses} />
+      <ProjectPhaseTimeline inCard phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
       <div className="tutor-project-footer"><div><small>Objetivo general</small><p>{project.generalObjective}</p></div>{project.profile && <a className="document-download tutor-document-link" href={`/api/tutor/documents/${project.profile.documentId}/download`}><Icon name="download" />{project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Documento final' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Documento privado' : 'Perfil'} V{project.profile.version}</a>}</div>{project.canReviewProfile && <div className="tutor-actions"><button className="primary-button" onClick={() => { setSelectedEvaluation(project); setFormatRatings({}); setBackgroundRatings({}); setPublicRatification(''); setEvaluationObservations('') }} type="button"><Icon name="clipboard" />{project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Evaluar Formulario 2'}</button></div>}
     </article>
   }
@@ -1680,6 +1700,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       <ReviewProgress reviews={review.teamReviews} />
       <div className="tutor-project-meta"><span><Icon name="user" />{review.students}</span><span><Icon name="clipboard" />{review.modality}</span><span><Icon name="check" />{review.phase} · {review.status}</span></div>
       <DefenseScheduleStatus defenses={review.defenses} />
+      <ProjectPhaseTimeline inCard phaseCode={review.phaseCode} statusCode={review.statusCode} defenses={review.defenses} />
       <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small><a className="document-download reviewer-document-link" href={`/api/reviewer/documents/${review.profile.documentId}/download?version=${review.profile.versionId}`}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
       {review.decision !== 'PENDIENTE' && <div className={isObserved ? 'reviewer-result is-observed' : 'reviewer-result'}><strong>{isObserved ? `${review.observations.length} observación${review.observations.length === 1 ? '' : 'es'} registrada${review.observations.length === 1 ? '' : 's'}` : 'Dictamen emitido sin observaciones'}</strong>{review.generalComment && <p>{review.generalComment}</p>}</div>}
       {showAction && review.canSubmit && <div className="tutor-actions"><button className="primary-button" onClick={() => openReview(review)} type="button"><Icon name="clipboard" />{review.profile.type === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : review.profile.type === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Revisar perfil'}</button></div>}
@@ -1692,6 +1713,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       <h2>{project.title}</h2>
       <div className="tutor-project-meta"><span><Icon name="user" />{project.students}</span><span><Icon name="check" />{project.phase} · {project.status}</span></div>
       <DefenseScheduleStatus defenses={project.defenses} />
+      <ProjectPhaseTimeline inCard phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
     </article>
   }
 
@@ -1876,6 +1898,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
       {!isLoading && detail && <>
         <div className="breadcrumb">Administración <span>/</span> Proyectos <span>/</span> {detail.project.code}</div>
         <div className="student-title-row admin-title"><div><h1>{detail.project.title}</h1><p>{detail.project.code} · {detail.project.management} · {detail.project.modality}</p></div><span className={`admin-status status-${detail.project.statusCode.toLocaleLowerCase()}`}>{detail.project.phase} · {detail.project.status}</span></div>
+        <ProjectPhaseTimeline phaseCode={detail.project.phaseCode} statusCode={detail.project.statusCode} defenses={detail.project.defenses} />
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
         <section className="admin-project-context"><div><small>Estudiante{detail.students.length === 1 ? '' : 's'}</small><strong>{detail.students.map((item) => item.name).join(', ') || 'Sin estudiante asignado'}</strong><span>{detail.students.map((item) => item.registration).join(', ')}</span></div><div><small>Objetivo general</small><p>{detail.project.generalObjective}</p></div></section>
         <section className="admin-operation-card admin-project-proposal"><div className="admin-operation-heading"><Icon name="file" /><div><h2>Formulario 1</h2></div></div><p>Solo lectura: Administración no puede modificar estos datos.</p><div className="admin-proposal-data"><div><small>Descripción de la propuesta</small><p>{detail.project.description}</p></div></div><div className="admin-profile-downloads"><div><small>Perfil del proyecto</small><strong>{detail.profiles.length > 0 ? `${detail.profiles.length} versión${detail.profiles.length === 1 ? '' : 'es'} registrada${detail.profiles.length === 1 ? '' : 's'}` : 'Sin perfil adjunto'}</strong></div>{detail.profiles.map((profile) => <a className="document-download admin-document-link" href={`/api/admin/documents/${profile.documentId}/download?versionId=${profile.versionId}`} key={profile.versionId}><Icon name="download" />Perfil V{profile.version}</a>)}</div></section>
@@ -1910,6 +1933,8 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [message, setMessage] = useState('')
+  const [conflictMessage, setConflictMessage] = useState('')
+  const [formError, setFormError] = useState('')
   const defenseLabel = kind === 'PRIVATE' ? 'privada' : 'pública'
 
   async function loadDefenses() {
@@ -1928,6 +1953,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
   useEffect(() => { void loadDefenses() }, [kind])
 
   const selected = projects.find((project) => project.projectId === selectedProjectId) ?? null
+  useEffect(() => { setFormError('') }, [selectedProjectId])
   useEffect(() => {
     if (!selected) return
     const parts = defenseInputParts(selected.scheduledAt)
@@ -1938,7 +1964,8 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
     if (!selected) return
     const previousOverflow = document.body.style.overflow
     const closeWithEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isSubmitting) setSelectedProjectId('')
+      // Con el aviso de choque abierto, Escape solo cierra el aviso y el formulario conserva sus datos.
+      if (event.key === 'Escape' && !isSubmitting && !conflictMessage) setSelectedProjectId('')
     }
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', closeWithEscape)
@@ -1946,7 +1973,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', closeWithEscape)
     }
-  }, [selected, isSubmitting])
+  }, [selected, isSubmitting, conflictMessage])
 
   const visibleProjects = projects.filter((project) => filter === 'ALL' || (filter === 'SCHEDULED' ? Boolean(project.scheduledAt) : !project.scheduledAt))
 
@@ -1955,6 +1982,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
     if (!selected) return
     setIsSubmitting(true)
     setMessage('')
+    setFormError('')
     try {
       const result = await api<{ message: string }>(`/api/admin/projects/${selected.projectId}/defense-schedules/${kind}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form),
@@ -1963,7 +1991,8 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
       await Promise.all([loadDefenses(), onRefresh()])
       setSelectedProjectId('')
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'No fue posible guardar la programación de la defensa.')
+      if (error instanceof ApiError && error.data.code === 'DEFENSE_TIME_CONFLICT') setConflictMessage(error.message)
+      else setFormError(error instanceof Error ? error.message : 'No fue posible guardar la programación de la defensa.')
     } finally {
       setIsSubmitting(false)
     }
@@ -1977,8 +2006,8 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
       <button className={filter === 'PENDING' ? 'is-active' : ''} onClick={() => setFilter('PENDING')} type="button">Sin fecha establecida <b>{projects.filter((project) => !project.scheduledAt).length}</b></button>
     </section>
     {isLoading ? <section className="documents-loading">Cargando…</section> : visibleProjects.length > 0 ? <div className="admin-defense-list">{visibleProjects.map((project) => <article className={project.scheduledAt ? 'admin-defense-card is-scheduled' : 'admin-defense-card is-pending'} key={project.projectId}>
-      <div className="admin-defense-card-main"><div className="admin-project-top"><span className="tutor-code">{project.code}</span><span className="admin-defense-indicator">{project.scheduledAt ? 'Fecha establecida' : 'Fecha pendiente'}</span></div><h2>{project.title}</h2><p>{project.students}</p><div className="admin-defense-meta"><span>{project.phase}</span><span>{project.status}</span></div>{project.scheduledAt ? <div className="admin-defense-date"><strong>{formatDate(project.scheduledAt)}</strong><span>{project.location}</span></div> : null}</div>
-      <button className="secondary-button" onClick={() => setSelectedProjectId(project.projectId)} type="button">{project.scheduledAt ? 'Gestionar programación' : 'Programar defensa'}</button>
+      <div className="admin-defense-card-main"><div className="admin-project-top"><span className="tutor-code">{project.code}</span><span className="admin-defense-indicator">{project.scheduledAt ? 'Fecha establecida' : project.documentUploaded ? 'Fecha pendiente' : 'Documento pendiente'}</span></div><h2>{project.title}</h2><p>{project.students}</p><div className="admin-defense-meta"><span>{project.phase}</span><span>{project.status}</span></div>{project.scheduledAt ? <div className="admin-defense-date"><strong>{formatDate(project.scheduledAt)}</strong><span>{project.location}</span></div> : null}{!project.documentUploaded && <p className="admin-defense-missing-document" id={`defense-missing-${project.projectId}`}>Falta que el estudiante suba el documento. Para programar la defensa, el estudiante debe enviar su documento de defensa {defenseLabel}.</p>}</div>
+      <button aria-describedby={project.documentUploaded ? undefined : `defense-missing-${project.projectId}`} className="secondary-button" disabled={!project.documentUploaded} onClick={() => setSelectedProjectId(project.projectId)} type="button">{project.scheduledAt ? 'Gestionar programación' : 'Programar defensa'}</button>
     </article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay defensas en este filtro.</strong></section>}
     {selected && <div className="admin-defense-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSubmitting) setSelectedProjectId('') }}>
       <form aria-labelledby="defense-schedule-dialog-title" aria-modal="true" className="admin-operation-card admin-defense-editor admin-defense-modal" onMouseDown={(event) => event.stopPropagation()} onSubmit={(event) => void saveSchedule(event)} role="dialog">
@@ -1987,11 +2016,89 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
           <button aria-label="Cerrar programación" className="admin-defense-modal-close" disabled={isSubmitting} onClick={() => setSelectedProjectId('')} type="button">×</button>
         </div>
         <p>{selected.scheduledAt ? `Programada actualmente para ${formatDate(selected.scheduledAt)} en ${selected.location}.` : 'Registra la convocatoria y se notificará al estudiante, tutor y revisores activos.'}</p>
-        <div className="admin-defense-form-fields"><label className="form-field"><span>Fecha <b>*</b></span><input disabled={isSubmitting || selected.isClosed} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} required type="date" value={form.date} /></label><label className="form-field"><span>Hora <b>*</b></span><input disabled={isSubmitting || selected.isClosed} onChange={(event) => setForm((current) => ({ ...current, time: event.target.value }))} required type="time" value={form.time} /></label><label className="form-field"><span>Lugar <b>*</b></span><input disabled={isSubmitting || selected.isClosed} maxLength={500} minLength={3} onChange={(event) => setForm((current) => ({ ...current, location: event.target.value }))} placeholder="Ej.: Auditorio del bloque A" required value={form.location} /></label></div>
+        <div className="admin-defense-form-fields"><label className="form-field"><span>Fecha <b>*</b></span><input disabled={isSubmitting || selected.isClosed} min={defenseInputParts(new Date().toISOString()).date} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} required type="date" value={form.date} /></label><label className="form-field"><span>Hora <b>*</b></span><input disabled={isSubmitting || selected.isClosed} onChange={(event) => setForm((current) => ({ ...current, time: event.target.value }))} required type="time" value={form.time} /></label><label className="form-field"><span>Lugar <b>*</b></span><input disabled={isSubmitting || selected.isClosed} maxLength={500} minLength={3} onChange={(event) => setForm((current) => ({ ...current, location: event.target.value }))} placeholder="Ej.: Auditorio del bloque A" required value={form.location} /></label></div>
+        {formError && <p className="admin-defense-form-error" role="alert">{formError}</p>}
         {selected.isClosed ? <p className="admin-empty-copy">El proyecto está cerrado; la programación se conserva solo como consulta.</p> : <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => setSelectedProjectId('')} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting} type="submit">{selected.scheduledAt ? 'Guardar cambios' : `Programar defensa ${defenseLabel}`}</button></div>}
       </form>
     </div>}
+    {conflictMessage && <Modal className="notification-history-dialog" label="Choque de horario" onClose={() => setConflictMessage('')}>
+      <h2>Choque de horario</h2>
+      <p>{conflictMessage}</p>
+      <div className="tutor-actions"><button className="primary-button" onClick={() => setConflictMessage('')} type="button">Entendido</button></div>
+    </Modal>}
   </>
+}
+
+function AdminDefenseCalendar({ month, onMonthChange, onOpenProject }: { month: string; onMonthChange: (month: string) => void; onOpenProject: (projectId: string) => void }) {
+  const [defenses, setDefenses] = useState<AdminCalendarDefense[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [year, monthNumber] = month.split('-').map(Number)
+  const firstDay = Date.UTC(year, monthNumber - 1, 1)
+  const gridStart = firstDay - ((new Date(firstDay).getUTCDay() + 6) % 7) * 86400000
+  const days = Array.from({ length: 42 }, (_, index) => new Date(gridStart + index * 86400000))
+  const dayKey = (date: Date) => date.toISOString().slice(0, 10)
+  const from = dayKey(days[0])
+  const to = dayKey(days[41])
+  const today = defenseInputParts(new Date().toISOString()).date
+
+  useEffect(() => {
+    let cancelled = false
+    setIsLoading(true)
+    setError('')
+    api<{ defenses: AdminCalendarDefense[] }>(`/api/admin/defense-calendar?from=${from}&to=${to}`)
+      .then((result) => { if (!cancelled) setDefenses(result.defenses) })
+      .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : 'No fue posible cargar el calendario.') })
+      .finally(() => { if (!cancelled) setIsLoading(false) })
+    return () => { cancelled = true }
+  }, [from, to])
+
+  const byDay = new Map<string, AdminCalendarDefense[]>()
+  for (const defense of defenses) {
+    const key = defenseInputParts(defense.scheduledAt).date
+    byDay.set(key, [...(byDay.get(key) ?? []), defense])
+  }
+  const shiftMonth = (delta: number) => { const next = new Date(Date.UTC(year, monthNumber - 1 + delta, 1)); onMonthChange(dayKey(next).slice(0, 7)) }
+  const title = new Intl.DateTimeFormat('es-BO', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(firstDay).replace(' de ', ' ')
+  const hasDefensesThisMonth = defenses.some((defense) => defenseInputParts(defense.scheduledAt).date.startsWith(month))
+  const weekdays = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
+
+  return <section className="admin-calendar" aria-label="Calendario de defensas">
+    <div className="admin-calendar-toolbar">
+      <div className="admin-calendar-nav">
+        <button aria-label="Mes anterior" className="secondary-button" onClick={() => shiftMonth(-1)} type="button">‹</button>
+        <button aria-label="Mes siguiente" className="secondary-button" onClick={() => shiftMonth(1)} type="button">›</button>
+        <button aria-label="Ir al mes de hoy" className="secondary-button" onClick={() => onMonthChange(today.slice(0, 7))} type="button">Hoy</button>
+      </div>
+      <h2 aria-live="polite">{title.charAt(0).toLocaleUpperCase('es-BO') + title.slice(1)}</h2>
+      <ul className="admin-calendar-legend" aria-label="Leyenda">
+        <li><i className="is-private" aria-hidden="true" />Privada pendiente</li>
+        <li><i className="is-public" aria-hidden="true" />Pública pendiente</li>
+        <li><i className="is-done" aria-hidden="true" />Concluida</li>
+      </ul>
+    </div>
+    {error ? <p className="student-message is-visible tutor-message" role="alert">{error}</p> : null}
+    {isLoading ? <section className="documents-loading">Cargando…</section> : <>
+      <div className="admin-calendar-weekdays" aria-hidden="true">{weekdays.map((day) => <span key={day}>{day}</span>)}</div>
+      <ol className="admin-calendar-grid">
+        {days.map((date) => {
+          const key = dayKey(date)
+          const items = byDay.get(key) ?? []
+          const outside = !key.startsWith(month)
+          const full = new Intl.DateTimeFormat('es-BO', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(date).replace(',', '')
+          return <li aria-current={key === today ? 'date' : undefined} className={`${outside ? 'is-outside' : ''}${key === today ? ' is-today' : ''}${items.length === 0 ? ' is-empty' : ''}`.trim()} key={key}>
+            <span className="admin-calendar-day"><b>{date.getUTCDate()}</b><span>{full.charAt(0).toLocaleUpperCase('es-BO') + full.slice(1)}</span></span>
+            {items.map((defense) => {
+              const time = defenseInputParts(defense.scheduledAt).time
+              const typeLabel = defense.type === 'PRIVADA' ? 'privada' : 'pública'
+              return <button aria-label={`Defensa ${typeLabel} ${defense.concluded ? 'concluida' : 'pendiente'}, ${time}, ${defense.code}, ${defense.title}`} className={`admin-calendar-defense ${defense.concluded ? 'is-done' : defense.type === 'PRIVADA' ? 'is-private' : 'is-public'}`} key={`${defense.projectId}-${defense.type}`} onClick={() => onOpenProject(defense.projectId)} type="button"><strong>{time} · {defense.code}</strong><small>Defensa {typeLabel}{defense.concluded ? ' · concluida' : ''}</small></button>
+            })}
+          </li>
+        })}
+      </ol>
+      {!hasDefensesThisMonth && !error && <p className="admin-calendar-empty">No hay defensas programadas este mes.</p>}
+    </>}
+  </section>
 }
 
 type AdminUserInput = {
@@ -2405,7 +2512,8 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
 }
 
 function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: AdminDashboard; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
-  const [view, setView] = useState<'home' | 'projects' | 'review-starts' | 'new-teachers' | 'registration-requests' | 'settings' | 'defenses-private' | 'defenses-public' | 'users'>('home')
+  const [view, setView] = useState<'home' | 'projects' | 'review-starts' | 'new-teachers' | 'registration-requests' | 'settings' | 'defenses-private' | 'defenses-public' | 'calendar' | 'users'>('home')
+  const [calendarMonth, setCalendarMonth] = useState(() => defenseInputParts(new Date().toISOString()).date.slice(0, 7))
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState('')
@@ -2433,7 +2541,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
     return matchesSearch && matchesRole && matchesStatus
   })
   const isDefenseView = view === 'defenses-private' || view === 'defenses-public'
-  const heading = view === 'home' ? 'Inicio' : view === 'projects' ? 'Proyectos' : view === 'review-starts' ? 'Revisiones por iniciar' : view === 'new-teachers' ? 'Nuevos docentes' : view === 'defenses-private' ? 'Defensas privadas' : view === 'defenses-public' ? 'Defensas públicas' : view === 'registration-requests' ? 'Solicitudes de registro' : view === 'settings' ? 'Configuración' : 'Usuarios'
+  const heading = view === 'home' ? 'Inicio' : view === 'projects' ? 'Proyectos' : view === 'review-starts' ? 'Revisiones por iniciar' : view === 'new-teachers' ? 'Nuevos docentes' : view === 'defenses-private' ? 'Defensas privadas' : view === 'defenses-public' ? 'Defensas públicas' : view === 'calendar' ? 'Calendario' : view === 'registration-requests' ? 'Solicitudes de registro' : view === 'settings' ? 'Configuración' : 'Usuarios'
 
   useEffect(() => {
     if (!navigationTarget) return
@@ -2572,6 +2680,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
           <button className={view === 'registration-requests' ? 'is-active' : ''} onClick={() => setView('registration-requests')} type="button"><Icon name="clipboard" /><span>Solicitudes de registro</span>{data.summary.pendingRegistrations > 0 && <b className="nav-count">{data.summary.pendingRegistrations}</b>}</button>
           <button className={view === 'projects' ? 'is-active' : ''} onClick={() => setView('projects')} type="button"><Icon name="clipboard" /><span>Proyectos</span></button>
           <button className={isDefenseView ? 'is-active' : ''} onClick={() => setView('defenses-private')} type="button"><Icon name="file" /><span>Defensas</span></button>
+          <button className={view === 'calendar' ? 'is-active' : ''} onClick={() => setView('calendar')} type="button"><Icon name="clipboard" /><span>Calendario</span></button>
           <button className={view === 'users' ? 'is-active' : ''} onClick={() => setView('users')} type="button"><Icon name="user" /><span>Usuarios</span></button>
           <button className={view === 'settings' ? 'is-active' : ''} onClick={() => setView('settings')} type="button"><Icon name="file" /><span>Configuración</span></button>
         </nav>
@@ -2584,7 +2693,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
       <div className="student-main admin-main" key={isDefenseView ? 'defenses' : view}>
         <div className="student-title-row admin-title"><div><h1>{heading}</h1></div>{view === 'projects' && <button className="primary-button admin-title-action" onClick={() => void openProjectCreate()} type="button"><Icon name="plus" />Nuevo proyecto</button>}{view === 'users' && <button className="primary-button admin-title-action" onClick={() => { setMessage(''); setEditingUser(null) }} type="button"><Icon name="plus" />Nuevo usuario</button>}</div>
 
-        {view === 'registration-requests' || view === 'settings' ? null : view === 'new-teachers' ? null : isDefenseView ? null : view !== 'users' ? <section className="admin-stats"><div><small>Proyectos registrados</small><strong>{data.summary.total}</strong></div><div className={data.summary.pendingReviewStarts > 0 ? 'requires-attention' : ''}><small>Por iniciar</small><strong>{data.summary.pendingReviewStarts}</strong></div><div><small>En revisión</small><strong>{data.summary.inReview}</strong></div><div><small>Observados</small><strong>{data.summary.observed}</strong></div></section> : <section className="admin-stats admin-user-stats"><div><small>Usuarios registrados</small><strong>{usersData?.summary.total ?? '—'}</strong><span>Hasta 250 resultados por consulta.</span></div><div><small>Accesos activos</small><strong>{usersData?.summary.active ?? '—'}</strong></div><div><small>Estudiantes</small><strong>{usersData?.summary.students ?? '—'}</strong></div><div><small>Docentes</small><strong>{usersData?.summary.staff ?? '—'}</strong></div></section>}
+        {view === 'registration-requests' || view === 'settings' || view === 'calendar' ? null : view === 'new-teachers' ? null : isDefenseView ? null : view !== 'users' ? <section className="admin-stats"><div><small>Proyectos registrados</small><strong>{data.summary.total}</strong></div><div className={data.summary.pendingReviewStarts > 0 ? 'requires-attention' : ''}><small>Por iniciar</small><strong>{data.summary.pendingReviewStarts}</strong></div><div><small>En revisión</small><strong>{data.summary.inReview}</strong></div><div><small>Observados</small><strong>{data.summary.observed}</strong></div></section> : <section className="admin-stats admin-user-stats"><div><small>Usuarios registrados</small><strong>{usersData?.summary.total ?? '—'}</strong><span>Hasta 250 resultados por consulta.</span></div><div><small>Accesos activos</small><strong>{usersData?.summary.active ?? '—'}</strong></div><div><small>Estudiantes</small><strong>{usersData?.summary.students ?? '—'}</strong></div><div><small>Docentes</small><strong>{usersData?.summary.staff ?? '—'}</strong></div></section>}
 
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
 
@@ -2600,6 +2709,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
 
         {view === 'defenses-private' && <AdminDefensesPanel key="private" kind="PRIVATE" onRefresh={onRefresh} />}
         {view === 'defenses-public' && <AdminDefensesPanel key="public" kind="PUBLIC" onRefresh={onRefresh} />}
+        {view === 'calendar' && <AdminDefenseCalendar month={calendarMonth} onMonthChange={setCalendarMonth} onOpenProject={(id) => setSelectedProjectId(id)} />}
 
         {usersLoadError && (view === 'users' || view === 'new-teachers') && <section className="tutor-empty" role="alert"><Icon name="bell" /><strong>{usersLoadError}</strong><button className="secondary-button" onClick={() => void loadUsers()} type="button">Reintentar</button></section>}
         {view === 'new-teachers' && <>

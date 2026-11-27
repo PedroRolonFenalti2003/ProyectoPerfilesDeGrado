@@ -319,6 +319,10 @@ try {
   assert.equal(closed.rows[0].total, 2, 'Las observaciones no se cerraron tras aprobar la corrección')
   const completedDashboard = await expect(await fetch(`${apiUrl}/api/reviewer/dashboard`, { headers: { Cookie: cookies.reviewer1 } }), 200, 'Historial del primer revisor')
   assert.equal((await completedDashboard.json()).completedReviews.length, 2, 'Los dos dictámenes no pasaron al historial del revisor')
+  const enabledNotices = await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'DOCUMENTO_PRIVADO_HABILITADO'`, [projectId])
+  assert.equal(enabledNotices.rows.length, 1, 'El estudiante debe recibir exactamente 1 aviso de documento privado habilitado')
+  assert.match(enabledNotices.rows[0].mensaje, /documento limpio/)
+  assert.match(enabledNotices.rows[0].mensaje, /defensa privada/)
   console.log('QA revisor aprobado: bandeja, descarga, dictamen, devolución, respuesta y versión corregida verificados.')
 } finally {
   for (const cookie of Object.values(cookies)) await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } }).catch(() => undefined)

@@ -206,13 +206,14 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .project-status-callout.is-approved p { color: #5a7962; }
 .project-status-text.is-approved { background: #dff1e3; color: #27653a; }
 .project-summary { background: #fff; border: 1px solid #e8e1e2; border-radius: 10px; box-shadow: 0 10px 27px rgba(71, 39, 49, .04); }
-.project-phase-timeline { background: #fff; border: 1px solid #e8e1e2; border-radius: 10px; box-shadow: 0 10px 27px rgba(71, 39, 49, .04); margin-bottom: 22px; padding: 20px 24px; }
+.project-phase-timeline { container: timeline / inline-size; background: #fff; border: 1px solid #e8e1e2; border-radius: 10px; box-shadow: 0 10px 27px rgba(71, 39, 49, .04); margin-bottom: 22px; padding: 20px 24px; }
 .project-phase-timeline > div > p { color: #ae0050; font-size: 10px; font-weight: 800; letter-spacing: .1em; margin: 0 0 4px; }
-.project-phase-timeline h2 { color: #382d30; font-size: 20px; font-weight: 700; margin: 0; }
-.project-phase-timeline ol { display: grid; gap: 10px; grid-template-columns: repeat(5, 1fr); list-style: none; margin: 19px 0 0; padding: 0; }
-.project-phase-timeline li { align-items: center; color: #9b9093; display: flex; gap: 8px; min-width: 0; position: relative; }
-.project-phase-timeline li:not(:last-child)::after { background: #e8e1e2; content: ''; height: 2px; left: 31px; position: absolute; right: -5px; top: 13px; z-index: 0; }
-.project-phase-timeline li > span { align-items: center; background: #f3eeee; border-radius: 50%; color: #807377; display: inline-flex; flex: 0 0 26px; font-size: 11px; font-weight: 800; height: 26px; justify-content: center; position: relative; z-index: 1; }
+.project-phase-timeline h2, .project-phase-timeline h3 { color: #382d30; font-size: 20px; font-weight: 700; margin: 0; }
+.project-phase-timeline ol { display: grid; gap: 10px; grid-template-columns: repeat(7, minmax(0, 1fr)); list-style: none; margin: 19px 0 0; padding: 0; }
+.project-phase-timeline li { align-items: flex-start; color: #9b9093; display: flex; flex-direction: column; gap: 8px; min-width: 0; position: relative; }
+.project-phase-timeline li:not(:last-child)::after { background: #e8e1e2; content: ''; height: 2px; left: 34px; position: absolute; right: 4px; top: 12px; z-index: 0; }
+.project-phase-timeline li > div { padding-right: 6px; }
+.project-phase-timeline li > span { align-items: center; aspect-ratio: 1; background: #f3eeee; border-radius: 50%; color: #807377; display: inline-flex; flex: 0 0 auto; width: 26px; font-size: 11px; font-weight: 800; height: 26px; justify-content: center; position: relative; z-index: 1; }
 .project-phase-timeline li > div { display: grid; gap: 2px; min-width: 0; }
 .project-phase-timeline li strong { color: inherit; font-size: 11px; }
 .project-phase-timeline li small { color: inherit; font-size: 10px; line-height: 1.25; }
@@ -221,6 +222,17 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .project-phase-timeline li.is-complete::after { background: #8bc59a; }
 .project-phase-timeline li.is-current { color: #ae0050; }
 .project-phase-timeline li.is-current > span { background: #f7e2eb; box-shadow: 0 0 0 4px #fff2f6; color: #ae0050; }
+.project-phase-timeline.is-in-card { border-radius: 8px; box-shadow: none; margin: 14px 0 0; padding: 14px 16px; }
+.project-phase-timeline.is-in-card h3 { font-size: 14px; }
+/* Vertical cuando el contenedor no da para 7 columnas (móvil o tarjetas angostas). */
+@container timeline (max-width: 820px) {
+  .project-phase-timeline ol { gap: 0; grid-template-columns: minmax(0, 1fr); margin-top: 16px; }
+  .project-phase-timeline li { align-items: start; display: grid; gap: 12px; grid-template-columns: 26px minmax(0, 1fr); padding-bottom: 16px; }
+  .project-phase-timeline li:last-child { padding-bottom: 0; }
+  .project-phase-timeline li:not(:last-child)::after { bottom: 0; height: auto; left: 12px; right: auto; top: 26px; width: 2px; }
+  .project-phase-timeline li strong { font-size: 12px; }
+  .project-phase-timeline li small { font-size: 11px; }
+}
 .project-summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(4, 1fr); margin: 2px 0 26px; }
 .project-summary-grid > div { background: #faf7f7; border: 1px solid #eee8e9; border-radius: 7px; display: grid; gap: 5px; min-height: 72px; padding: 13px; }
 .project-summary small { color: #94878a; font-size: 10px; }
@@ -808,10 +820,10 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
   .student-sidebar, .tutor-page .student-sidebar, .reviewer-page .student-sidebar, .admin-page .student-sidebar { background: #fff; border: 0; border-top: 1px solid #e6e0e1; bottom: 0; box-shadow: 0 -8px 22px rgba(63, 44, 51, .12); display: block; height: auto; left: 0; min-height: 0; overflow: hidden; padding: 0; position: fixed; right: 0; top: auto; width: 100%; z-index: 60; }
   .student-sidebar > div:first-child { overflow: visible; }
   .student-sidebar .student-brand, .student-sidebar .sidebar-bottom { display: none; }
-  .student-sidebar .student-nav { display: flex; gap: 3px; justify-content: space-around; overflow-x: auto; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); scrollbar-width: none; scroll-snap-type: x proximity; }
+  .student-sidebar .student-nav { display: flex; gap: 3px; justify-content: flex-start; overflow-x: auto; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); scrollbar-width: none; scroll-snap-type: x proximity; }
   .student-sidebar .student-nav::-webkit-scrollbar { display: none; }
   /* The white mobile bar must override the tutor's white desktop text. */
-  .student-sidebar .student-nav button { align-items: center; background: transparent; color: #62565b; flex: 1 1 44px; flex-direction: column; font-size: 9px; gap: 3px; justify-content: center; line-height: 1.15; min-height: 58px; min-width: 44px; padding: 5px 3px; position: relative; scroll-snap-align: center; text-align: center; width: auto; }
+  .student-sidebar .student-nav button { align-items: center; background: transparent; color: #62565b; flex: 1 0 64px; flex-direction: column; font-size: 9px; gap: 3px; justify-content: center; line-height: 1.15; min-height: 58px; min-width: 64px; padding: 5px 3px; position: relative; scroll-snap-align: center; text-align: center; width: auto; }
   .student-sidebar .student-nav button:hover { background: #f8f3f5; color: var(--univalle-wine); }
   .student-sidebar .student-nav button span { max-width: 100%; white-space: normal; }
   .student-sidebar .student-nav button svg { flex-shrink: 0; height: 18px; width: 18px; }
@@ -849,12 +861,6 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
   .student-message { padding-left: 18px; padding-right: 18px; }
   .project-summary-grid { grid-template-columns: 1fr 1fr; }
   .project-phase-timeline { padding: 18px; }
-  .project-phase-timeline ol { gap: 0; grid-template-columns: minmax(0, 1fr); margin-top: 16px; }
-  .project-phase-timeline li { align-items: start; display: grid; gap: 12px; grid-template-columns: 26px minmax(0, 1fr); padding-bottom: 16px; }
-  .project-phase-timeline li:last-child { padding-bottom: 0; }
-  .project-phase-timeline li:not(:last-child)::after { bottom: 0; height: auto; left: 12px; right: auto; top: 26px; width: 2px; }
-  .project-phase-timeline li strong { font-size: 12px; }
-  .project-phase-timeline li small { font-size: 11px; }
   .defense-schedule-status { grid-template-columns: 1fr; }
   .document-project-tag { width: 100%; }
   .document-latest { align-items: flex-start; flex-direction: column; gap: 10px; }
@@ -1014,3 +1020,47 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 .smtp-help-table table { border-collapse: collapse; font-size: 12px; width: 100%; }
 .smtp-help-table th, .smtp-help-table td { border: 1px solid #e8dce1; padding: 6px 8px; text-align: left; }
 .smtp-help-prompt { border: 1px solid #e8dce1; border-radius: 8px; box-sizing: border-box; font: inherit; font-size: 12px; padding: 8px; resize: vertical; width: 100%; }
+
+/* Defensas sin documento */
+.admin-defense-card-main > .admin-defense-missing-document { background: #fff3cf; border-radius: 8px; color: #6b4e00; font-size: 12px; line-height: 1.4; margin: 10px 0 0; padding: 8px 10px; }
+.admin-defense-card .secondary-button:disabled { cursor: not-allowed; opacity: .55; }
+
+/* Calendario de defensas */
+.admin-calendar { display: grid; gap: 14px; min-width: 0; }
+.admin-calendar-toolbar { align-items: center; display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.admin-calendar-toolbar h2 { color: #382d30; font-size: 20px; margin: 0; min-width: 150px; }
+.admin-calendar-nav { display: flex; gap: 6px; }
+.admin-calendar-nav button { min-height: 36px; padding: 0 14px; }
+.admin-calendar-legend { color: #4b3e42; display: flex; flex-wrap: wrap; font-size: 12px; gap: 6px 16px; list-style: none; margin: 0 0 0 auto; padding: 0; }
+.admin-calendar-legend li { align-items: center; display: inline-flex; gap: 6px; }
+.admin-calendar-legend i { border-left: 4px solid; border-radius: 3px; display: inline-block; height: 14px; width: 18px; }
+.admin-calendar-legend i.is-private, .admin-calendar-defense.is-private { background: #fdecec; border-color: #c0392b; color: #7a1c14; }
+.admin-calendar-legend i.is-public, .admin-calendar-defense.is-public { background: #fff4cc; border-color: #c28a21; color: #5c4300; }
+.admin-calendar-legend i.is-done, .admin-calendar-defense.is-done { background: #e6f5ea; border-color: #41885a; color: #1f5a33; }
+.admin-calendar-weekdays, .admin-calendar-grid { display: grid; gap: 4px; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.admin-calendar-weekdays span { color: #6f6265; font-size: 11px; font-weight: 700; text-align: center; text-transform: uppercase; }
+.admin-calendar-grid { list-style: none; margin: 0; padding: 0; }
+.admin-calendar-grid > li { background: #fff; border: 1px solid #e8e1e2; border-radius: 8px; display: flex; flex-direction: column; gap: 4px; min-height: 104px; min-width: 0; padding: 6px; }
+.admin-calendar-grid > li.is-outside { background: #faf8f8; opacity: .6; }
+.admin-calendar-grid > li.is-today { border-color: #ae0050; box-shadow: 0 0 0 2px #f7e2eb; }
+.admin-calendar-day { color: #4b3e42; font-size: 12px; }
+.admin-calendar-day > span { display: none; }
+.admin-calendar-grid > li.is-today .admin-calendar-day b { background: #ae0050; border-radius: 99px; color: #fff; display: inline-block; min-width: 22px; padding: 1px 5px; text-align: center; }
+.admin-calendar-defense { border: 0; border-left: 4px solid; border-radius: 6px; cursor: pointer; display: grid; font: inherit; gap: 1px; min-width: 0; padding: 4px 6px; text-align: left; width: 100%; }
+.admin-calendar-defense strong { font-size: 11px; overflow-wrap: anywhere; }
+.admin-calendar-defense small { font-size: 10px; }
+.admin-calendar-defense:focus-visible { outline: 2px solid #382d30; outline-offset: 1px; }
+.admin-calendar-empty { color: #6f6265; font-size: 13px; margin: 0; text-align: center; }
+@media (max-width: 600px) {
+  .admin-calendar-legend { margin-left: 0; }
+  .admin-calendar-weekdays, .admin-calendar-grid > li.is-outside.is-empty, .admin-calendar-grid > li.is-empty { display: none; }
+  .admin-calendar-grid { grid-template-columns: minmax(0, 1fr); }
+  .admin-calendar-grid > li { min-height: 0; padding: 10px; }
+  .admin-calendar-day b { display: none; }
+  .admin-calendar-day > span { display: block; font-size: 13px; font-weight: 700; }
+  .admin-calendar-grid > li.is-today .admin-calendar-day b { display: none; }
+  .admin-calendar-defense strong { font-size: 13px; }
+  .admin-calendar-defense small { font-size: 12px; }
+}
+
+.admin-defense-form-error { background: #fdecec; border-left: 4px solid #c0392b; border-radius: 6px; color: #7a1c14; font-size: 13px; line-height: 1.45; margin: 0; padding: 9px 12px; }

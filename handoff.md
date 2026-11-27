@@ -4,7 +4,7 @@
 
 **Proyecto:** STIT — Seguimiento de Titulación (Univalle)
 **Repositorio:** https://github.com/PedroRolonGh2003/ProyectoPerfilesDeGrado
-**Última actualización:** 2026-11-20 · rama `BranchPedro` → `main` · sesión: configuración de correo + aprobación de registros
+**Última actualización:** 2026-11-26 · rama `BranchPedro` (sin commit) · sesión: calendario de defensas + línea de 7 pasos + avisos de documento
 **Estado general:** en producción (deploy manual a Vercel del mismo commit que `main`)
 
 ## 1. Resumen (5 líneas máximo)
@@ -33,6 +33,50 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
 | N/A | Quitar matrícula del alta de estudiante | Hecho | `registro_universitario` NULL-able |
 
 ## 5. Bitácora (la más reciente primero, sin borrar entradas)
+### 2026-11-26 · calendario de defensas, línea de 7 pasos y avisos de documento (pendiente de aprobación del usuario en local)
+- **Motivo (usuario):** en una defensa real no se pudo seguir el flujo porque no era visible que el estudiante debía subir el documento antes de cada defensa.
+- **Decisiones (usuario):**
+  - Defensa concluida (verde) = aprobada por el tribunal; la privada al pasar a `DOCUMENTO_PUBLICO` o una fase posterior, la pública al quedar `APROBADO_INSTITUCIONAL` o `FINALIZADO`.
+  - Los admins reciben aviso cuando concluye la defensa pública.
+  - El servidor bloquea la programación sin documento (409 `DEFENSE_DOCUMENT_MISSING`).
+  - Reprogramar exige fecha futura.
+  - Mínimo 2 h entre defensas, en cualquier lugar.
+  - El estudiante recibe un aviso al habilitarse cada documento y un recordatorio diario si pasan 48 h sin subirlo.
+  - Tutor y revisores reciben un aviso en cada versión subida.
+  - La línea de tiempo se ve en todos los portales.
+  - QA contra producción aceptado, con limpieza.
+- **Implementado (contrato tech-lead, coder):**
+  - Componente `ProjectPhaseTimeline` de 7 pasos (Estudiante, Tutor, Revisor, Admin).
+  - Vista Admin "Calendario" (`GET /api/admin/defense-calendar`; en ≤600 px pasa a lista).
+  - `PUT /api/admin/projects/:id/defense-schedules/:type`: 422 `DEFENSE_IN_PAST`, 409 `DEFENSE_TIME_CONFLICT` con `conflict` (lo muestra un Modal "Choque de horario"); usa `pg_advisory_xact_lock` de agenda.
+  - `documentUploaded` en los payloads de defensas.
+  - Avisos: `notifyStudentsDefenseDocumentEnabled` (`*_HABILITADO`), textos de `DEFENSA_*_ASIGNADA` con V{n}, `notifyAdministratorsOfPublicDefenseApproval` (`DEFENSA_PUBLICA_CONCLUIDA`), `notifyStudentsPublicDefenseApproved` en las rutas de tutor y revisor.
+  - `runMissingDefenseDocumentReminders` (`RECORDATORIO_DOCUMENTO_*`) en el cron existente y en el arranque local; deduplicación por día de Bolivia.
+  - Archivos: `server/index.js`, `src/App.tsx`, `src/api.ts`, `src/styles.css`, `server/qa-defense-scheduling.mjs` (reescrito), `server/qa-reviewer-flow.mjs`.
+- **QA (revisor Claude):** 0 altas, 9 medias, todas corregidas en la vuelta 1. Entre ellas: try/catch del recordatorio en el cron, aviso de pública aprobada al estudiante en la ruta del tutor, aserciones de QA más estrictas, casos de 23:30 Bolivia, 48 h exactas y cierre por revisor, y defensas de días fuera del mes en móvil.
+- **Playwright (chairman, fixture `qa.ui.*` / `QA-UI-A..D`):** verificados a 1280 y 390:
+  - colores y clic del calendario hacia el detalle;
+  - modal de choque con TIT-2026-000002;
+  - botón bloqueado y texto sin documento;
+  - línea en los 4 portales y multirrol;
+  - error de fecha pasada.
+
+  En la vuelta 2 se corrigieron 5 hallazgos de interfaz: conector que tachaba el texto, error de fecha detrás del modal, avisos "Administración debe registrar…" sin documento, barra inferior móvil y "De Diciembre". Evidencia en `.playwright-mcp/`.
+- **Pruebas:** `npm run build` y los 8 QA con exit 0 (vuelta 1); build y `qa:defenses` con exit 0 (vuelta 2). Correr los QA con `node server/index.js` plano: `--watch` reinicia la API a mitad de la prueba.
+- **Datos reales observados:** un estudiante real nuevo (registrado el 2026-11-26) y proyecto TIT-2026-000003 (veterinaria, defensa privada 25/11). No se tocaron. `seq_codigo_proyecto`: el próximo código es TIT-2026-000004.
+- **Riesgos aceptados:**
+  - `dev:api` contra producción ejecuta el recordatorio de documentos al arrancar; la deduplicación es diaria.
+  - Ventana corta de push a admins reales durante `qa:defenses`.
+  - Bug preexistente: el revisor pasa `codigo_seguimiento` como título a `ensure*DefenseDocument`.
+- **Ajustes (pedido del usuario, vuelta 3):**
+  - Círculos de la línea a 26x26 (verificado con Playwright).
+  - El aviso de Mi proyecto sin documento queda en una sola frase.
+  - El recordatorio de documentos en local solo corre con `RUN_DOCUMENT_REMINDERS_LOCALLY=true` (documentado en `.env.example` y `README.md`); el cron de Vercel no cambia.
+  - Bug corregido: el revisor pasaba `codigo_seguimiento` como título; ahora pasa `titulo_tentativo`. No hay filas afectadas.
+  - Push a admins reales en QA: sin solución limpia; se mitiga con una API de QA con VAPID inválidas y `cancelDeliveries()`.
+  - Build, `qa:defenses`, `qa:reviewer` y `qa:tutor` con exit 0.
+- **Pendiente:** el fixture de UI sigue en la base para la revisión del usuario. Limpiar con `node <scratchpad>/ui-fixture-cleanup.mjs` antes del push. Después: aprobación del usuario, commit, push a `BranchPedro`, merge a `main` y deploy manual a Vercel.
+
 ### 2026-11-21 · fondo del login en HD
 - El usuario aportó la foto de la facultad en 1600x900 (`logo univalle HD.jpeg` en Descargas); reemplaza `src/assets/login-facultad.jpg` (antes 500x333). Se quitó el blur de 2px; se mantiene la capa guinda. Verificado a 1280 y 390.
 - Observado: Vercel producción tiene `SMTP_HOST/PORT/USER/PASSWORD/FROM` en variables de entorno, así que en producción el correo está disponible (origen ENTORNO) aunque Configuración no tenga SMTP guardado. Pendiente: el usuario decide si se mantienen.

@@ -35,6 +35,8 @@ const privateDefenseCriteria = ['FUENTES_ACTUALIZADAS', 'ANALISIS_LITERATURA', '
 const publicDefenseRatifications = ['SI', 'NO', 'PARCIALMENTE']
 const initialization = { promise: null }
 const reviewReminderIntervalMs = 60 * 60 * 1000
+// En local el .env suele apuntar a producción: los recordatorios de documento solo corren si se pide explícitamente.
+const runDocumentRemindersLocally = process.env.RUN_DOCUMENT_REMINDERS_LOCALLY === 'true'
 let pushEnabled = false
 
 if (vapidPublicKey && vapidPrivateKey) {
@@ -558,6 +560,78 @@ async function notifyAdministratorsOfRegistration(databaseClient, { name, email,
   }
 }
 
+async function notifyAdministratorsOfPublicDefenseApproval(databaseClient, { projectId, code, title }) {
+  const administrators = await databaseClient.query(
+    `SELECT u.id AS usuario_id, u.correo
+     FROM titulacion.usuarios u
+     JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
+     JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo AND r.codigo = 'ADMINISTRADOR'
+     WHERE u.activo`,
+  )
+  for (const administrator of administrators.rows) {
+    await createNotification(databaseClient, {
+      userId: administrator.usuario_id,
+      recipientEmail: administrator.correo,
+      projectId,
+      type: 'DEFENSA_PUBLICA_CONCLUIDA',
+      title: 'Defensa pública aprobada',
+      message: `La defensa pública del proyecto ${code} · ${title} fue aprobada por el tribunal. Ya puedes cerrar el proyecto.`,
+      link: '/admin',
+      queueEmail: false,
+    })
+  }
+}
+
+async function notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code }) {
+  const students = await databaseClient.query(
+    `SELECT u.id AS usuario_id, u.correo
+     FROM titulacion.proyecto_estudiantes pe
+     JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+     JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
+     WHERE pe.proyecto_id = $1 AND pe.activo`,
+    [projectId],
+  )
+  for (const student of students.rows) {
+    await createNotification(databaseClient, {
+      userId: student.usuario_id,
+      recipientEmail: student.correo,
+      projectId,
+      type: 'DEFENSA_PUBLICA_APROBADA',
+      title: 'Documento aprobado para defensa pública',
+      message: `El documento final ${code} fue ratificado para defensa pública por tutor y revisores.`,
+      link: '/student',
+      queueEmail: true,
+    })
+  }
+}
+
+async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code, documentType }) {
+  const isPrivate = documentType === 'DOCUMENTO_PRIVADO'
+  const students = await databaseClient.query(
+    `SELECT u.id AS usuario_id, u.correo
+     FROM titulacion.proyecto_estudiantes pe
+     JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+     JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
+     WHERE pe.proyecto_id = $1 AND pe.activo`,
+    [projectId],
+  )
+  const clean = 'Debes subir el documento limpio (versión final, sin comentarios ni control de cambios)'
+  for (const student of students.rows) {
+    await createNotification(databaseClient, {
+      userId: student.usuario_id,
+      recipientEmail: student.correo,
+      projectId,
+      type: isPrivate ? 'DOCUMENTO_PRIVADO_HABILITADO' : 'DOCUMENTO_PUBLICO_HABILITADO',
+      title: isPrivate ? 'Sube tu documento para la defensa privada' : 'Sube tu documento final para la defensa pública',
+      message: isPrivate
+        ? `El perfil ${code} fue aprobado. ${clean} antes de la defensa privada.`
+        : `El documento de defensa privada de ${code} fue aprobado. ${clean} antes de la defensa pública.`,
+      link: '/documentos',
+      queueEmail: true,
+    })
+  }
+}
+
 async function sendEmailConfirmation({ email, name, confirmationUrl, kind }) {
   const mailer = await getMailer()
   if (!mailer) {
@@ -682,13 +756,27 @@ function defenseSchedulesPayload(row) {
       available: availability.privateAvailable,
       scheduledAt: row.defensa_privada_en ?? null,
       location: row.defensa_privada_lugar ?? null,
+      documentUploaded: Boolean(row.documento_privado_subido),
     },
     public: {
       available: availability.publicAvailable,
       scheduledAt: row.defensa_publica_en ?? null,
       location: row.defensa_publica_lugar ?? null,
+      documentUploaded: Boolean(row.documento_publico_subido),
     },
   }
+}
+
+// Documento "subido" = documento activo del tipo con al menos una versión (el documento se crea vacío al cambiar de fase).
+function defenseDocumentsJoin(projectAlias) {
+  return `LEFT JOIN LATERAL (
+    SELECT bool_or(d.tipo_documento = 'DOCUMENTO_PRIVADO') AS documento_privado_subido,
+           bool_or(d.tipo_documento = 'DOCUMENTO_PUBLICO') AS documento_publico_subido
+    FROM titulacion.documentos d
+    WHERE d.proyecto_id = ${projectAlias}.id AND d.activo
+      AND d.tipo_documento IN ('DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
+      AND EXISTS (SELECT 1 FROM titulacion.versiones_documento v WHERE v.documento_id = d.id)
+  ) defense_documents ON true`
 }
 
 function defenseTypeFromRequest(value) {
@@ -861,6 +949,64 @@ export async function runPendingReviewReminders({ databaseClient = null } = {}) 
   }
 }
 
+export async function runMissingDefenseDocumentReminders({ databaseClient = null, projectIds = null } = {}) {
+  if (!databaseClient) await initializeServerless()
+  const client = databaseClient ?? await pool.connect()
+  const ownsClient = !databaseClient
+  try {
+    await client.query('BEGIN')
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('titulacion.recordatorios_documento_defensa'))`)
+    const missing = await client.query(
+      `SELECT p.id AS project_id, p.codigo_seguimiento, u.id AS user_id, f.codigo AS phase_code
+       FROM titulacion.proyectos p
+       JOIN titulacion.fases f ON f.id = p.fase_actual_id AND f.codigo IN ('DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
+       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+         AND ep.codigo NOT IN ('ANULADO', 'FINALIZADO', 'APROBADO_INSTITUCIONAL')
+       JOIN titulacion.proyecto_estudiantes pe ON pe.proyecto_id = p.id AND pe.activo
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
+       WHERE ($1::uuid[] IS NULL OR p.id = ANY($1::uuid[]))
+         AND NOT EXISTS (
+           SELECT 1 FROM titulacion.documentos d
+           WHERE d.proyecto_id = p.id AND d.activo AND d.tipo_documento = f.codigo
+             AND EXISTS (SELECT 1 FROM titulacion.versiones_documento v WHERE v.documento_id = d.id)
+         )
+         AND COALESCE(
+           (SELECT max(h.cambiado_en) FROM titulacion.historial_estados h
+            WHERE h.proyecto_id = p.id AND h.fase_nueva_id = p.fase_actual_id
+              AND h.fase_anterior_id IS DISTINCT FROM h.fase_nueva_id),
+           (SELECT max(d.creado_en) FROM titulacion.documentos d
+            WHERE d.proyecto_id = p.id AND d.activo AND d.tipo_documento = f.codigo)
+         ) <= now() - interval '2 days'
+         AND NOT EXISTS (
+           SELECT 1 FROM titulacion.notificaciones n
+           WHERE n.usuario_id = u.id AND n.proyecto_id = p.id
+             AND n.tipo = 'RECORDATORIO_' || f.codigo
+             AND n.creada_en >= date_trunc('day', now() AT TIME ZONE 'America/La_Paz') AT TIME ZONE 'America/La_Paz'
+         )`,
+      [projectIds],
+    )
+    for (const item of missing.rows) {
+      const kind = item.phase_code === 'DOCUMENTO_PRIVADO' ? 'privada' : 'pública'
+      await createNotification(client, {
+        userId: item.user_id,
+        projectId: item.project_id,
+        type: `RECORDATORIO_${item.phase_code}`,
+        title: `Recordatorio: sube tu documento de defensa ${kind}`,
+        message: `Han pasado más de dos días desde que se habilitó el documento de defensa ${kind} del proyecto ${item.codigo_seguimiento}. Súbelo para que Administración pueda programar la defensa.`,
+        link: '/documentos',
+      })
+    }
+    await client.query('COMMIT')
+    return missing.rows.length
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    if (ownsClient) client.release()
+  }
+}
+
 async function recordAudit(databaseClient, session, { projectId = null, action, entity, entityId = null, detail = {} }) {
   await databaseClient.query(
     `INSERT INTO titulacion.auditoria
@@ -973,8 +1119,8 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
       recipientEmail: participant.correo,
       projectId: project.id,
       type: 'DEFENSA_PRIVADA_ASIGNADA',
-      title: 'Documento para defensa privada pendiente de revisión',
-      message: `El estudiante envió la versión V${versionNumber} del documento ${project.codigo_seguimiento}. Ingresa para registrar tu dictamen.`,
+      title: 'Documento de defensa privada subido: revisión disponible',
+      message: `El estudiante subió la versión V${versionNumber}${versionNumber > 1 ? ' (corrección)' : ''} del documento de defensa privada de ${project.codigo_seguimiento}. La revisión ya está disponible: ingresa para registrar tu dictamen.`,
       link: participant.tipo === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
     })
   }
@@ -1054,8 +1200,8 @@ async function schedulePublicDefenseReview(databaseClient, { project, documentId
       recipientEmail: participant.correo,
       projectId: project.id,
       type: 'DEFENSA_PUBLICA_ASIGNADA',
-      title: 'Documento para defensa pública pendiente de revisión',
-      message: `El estudiante envió la versión V${versionNumber} del documento final ${project.codigo_seguimiento}. Ingresa para registrar tu dictamen.`,
+      title: 'Documento de defensa pública subido: revisión disponible',
+      message: `El estudiante subió la versión V${versionNumber}${versionNumber > 1 ? ' (corrección)' : ''} del documento de defensa pública de ${project.codigo_seguimiento}. La revisión ya está disponible: ingresa para registrar tu dictamen.`,
       link: participant.tipo === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
     })
   }
@@ -1430,9 +1576,11 @@ app.get('/api/cron/review-reminders', async (request, response, next) => {
   }
   try {
     const sent = await runPendingReviewReminders()
+    // Un fallo aquí no debe impedir el push ni los correos pendientes.
+    const documentReminders = await runMissingDefenseDocumentReminders().catch((error) => { console.error('No fue posible enviar los recordatorios de documento:', error); return 0 })
     const pushAccepted = await processPendingPushDeliveries({ limit: 100 })
     const emails = await processPendingEmails({ limit: 100 })
-    return response.json({ sent, pushAccepted, emailsSent: emails.sent })
+    return response.json({ sent, documentReminders, pushAccepted, emailsSent: emails.sent })
   } catch (error) {
     return next(error)
   }
@@ -3308,7 +3456,8 @@ app.get('/api/admin/defenses/:defenseType', requireAdministrator, async (request
               f.codigo AS fase_codigo, f.nombre AS fase_nombre,
               ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
               students.nombres_estudiantes,
-              schedule.fecha_hora AS defensa_en, schedule.lugar AS defensa_lugar
+              schedule.fecha_hora AS defensa_en, schedule.lugar AS defensa_lugar,
+              defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
        FROM titulacion.proyectos p
        JOIN titulacion.fases f ON f.id = p.fase_actual_id
        JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
@@ -3320,6 +3469,7 @@ app.get('/api/admin/defenses/:defenseType', requireAdministrator, async (request
          WHERE pe.proyecto_id = p.id AND pe.activo
        ) students ON true
        LEFT JOIN titulacion.defensas_programadas schedule ON schedule.proyecto_id = p.id AND schedule.tipo = $1
+       ${defenseDocumentsJoin('p')}
        WHERE f.codigo = ANY($2::text[])
          AND ep.codigo <> 'ANULADO'
        ORDER BY COALESCE(schedule.actualizada_en, schedule.programada_en, p.registrado_en) DESC, p.registrado_en DESC`,
@@ -3340,7 +3490,60 @@ app.get('/api/admin/defenses/:defenseType', requireAdministrator, async (request
         registeredAt: project.registrado_en,
         scheduledAt: project.defensa_en ?? null,
         location: project.defensa_lugar ?? null,
+        documentUploaded: Boolean(defenseType === 'PRIVADA' ? project.documento_privado_subido : project.documento_publico_subido),
         isClosed: project.estado_codigo === 'FINALIZADO',
+      })),
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/admin/defense-calendar', requireAdministrator, async (request, response, next) => {
+  try {
+    const from = text(request.query.from)
+    const to = text(request.query.to)
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(from) ? new Date(`${from}T00:00:00Z`) : null
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(to) ? new Date(`${to}T00:00:00Z`) : null
+    const days = fromDate && toDate ? (toDate - fromDate) / 86400000 + 1 : NaN
+    if (!(days >= 1 && days <= 42) || fromDate.toISOString().slice(0, 10) !== from || toDate.toISOString().slice(0, 10) !== to) {
+      return response.status(422).json({ message: 'El rango de fechas no es válido.' })
+    }
+
+    const defenses = await pool.query(
+      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, d.tipo, d.fecha_hora, d.lugar,
+              f.codigo AS fase_codigo, ep.codigo AS estado_codigo, students.nombres_estudiantes
+       FROM titulacion.defensas_programadas d
+       JOIN titulacion.proyectos p ON p.id = d.proyecto_id
+       JOIN titulacion.fases f ON f.id = p.fase_actual_id
+       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+       LEFT JOIN LATERAL (
+         SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ' ORDER BY u.apellidos, u.nombres) AS nombres_estudiantes
+         FROM titulacion.proyecto_estudiantes pe
+         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+         JOIN titulacion.usuarios u ON u.id = e.usuario_id
+         WHERE pe.proyecto_id = p.id AND pe.activo
+       ) students ON true
+       WHERE ep.codigo <> 'ANULADO'
+         AND d.fecha_hora >= ($1::date::timestamp AT TIME ZONE 'America/La_Paz')
+         AND d.fecha_hora < (($2::date + 1)::timestamp AT TIME ZONE 'America/La_Paz')
+       ORDER BY d.fecha_hora`,
+      [from, to],
+    )
+    return response.json({
+      from,
+      to,
+      defenses: defenses.rows.map((item) => ({
+        projectId: item.id,
+        code: item.codigo_seguimiento,
+        title: item.titulo_tentativo,
+        students: item.nombres_estudiantes ?? 'Sin estudiante asignado',
+        type: item.tipo,
+        scheduledAt: item.fecha_hora,
+        location: item.lugar,
+        concluded: item.estado_codigo === 'FINALIZADO' || (item.tipo === 'PRIVADA'
+          ? ['DOCUMENTO_PUBLICO', 'CIERRE'].includes(item.fase_codigo)
+          : item.estado_codigo === 'APROBADO_INSTITUCIONAL' || item.fase_codigo === 'CIERRE'),
       })),
     })
   } catch (error) {
@@ -3361,7 +3564,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
               f.codigo AS fase_codigo, f.nombre AS fase_nombre,
               ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
        FROM titulacion.proyectos p
        JOIN titulacion.gestiones g ON g.id = p.gestion_id
        JOIN titulacion.modalidades_titulacion m ON m.id = p.modalidad_id
@@ -3376,6 +3579,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
          FROM titulacion.defensas_programadas
          WHERE proyecto_id = p.id
        ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
        WHERE p.id = $1`,
       [projectId],
     )
@@ -3836,7 +4040,16 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
       return response.status(422).json({ message: 'Registra una fecha, una hora y un lugar válidos para la defensa.' })
     }
 
+    if (scheduledAt.getTime() <= Date.now()) {
+      return response.status(422).json({
+        message: 'La fecha y hora de la defensa deben ser posteriores al momento actual (hora de Bolivia).',
+        code: 'DEFENSE_IN_PAST',
+      })
+    }
+
     await databaseClient.query('BEGIN')
+    // Lock global de agenda: serializa los choques de horario entre proyectos distintos.
+    await databaseClient.query(`SELECT pg_advisory_xact_lock(hashtext('titulacion.defensas_programadas.agenda'))`)
     const project = await lockedProject(databaseClient, projectId)
     if (!project) {
       await databaseClient.query('ROLLBACK')
@@ -3854,6 +4067,49 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
         message: defenseType === 'PRIVADA'
           ? 'La programación se habilitará cuando el proyecto pase a defensa privada.'
           : 'La programación se habilitará cuando el proyecto pase a defensa pública.',
+      })
+    }
+
+    const documentUploaded = await databaseClient.query(
+      `SELECT 1
+       FROM titulacion.documentos d
+       WHERE d.proyecto_id = $1 AND d.activo AND d.tipo_documento = $2
+         AND EXISTS (SELECT 1 FROM titulacion.versiones_documento v WHERE v.documento_id = d.id)
+       LIMIT 1`,
+      [projectId, defenseType === 'PRIVADA' ? 'DOCUMENTO_PRIVADO' : 'DOCUMENTO_PUBLICO'],
+    )
+    if (!documentUploaded.rows[0]) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ message: 'Falta que el estudiante suba el documento.', code: 'DEFENSE_DOCUMENT_MISSING' })
+    }
+    const conflictResult = await databaseClient.query(
+      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, d.tipo, d.fecha_hora
+       FROM titulacion.defensas_programadas d
+       JOIN titulacion.proyectos p ON p.id = d.proyecto_id
+       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+       WHERE ep.codigo <> 'ANULADO'
+         AND NOT (d.proyecto_id = $1 AND d.tipo = $2)
+         AND abs(extract(epoch FROM d.fecha_hora - $3::timestamptz)) < 7200
+       ORDER BY abs(extract(epoch FROM d.fecha_hora - $3::timestamptz))
+       LIMIT 1`,
+      [projectId, defenseType, scheduledAt],
+    )
+    const conflict = conflictResult.rows[0]
+    if (conflict) {
+      await databaseClient.query('ROLLBACK')
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('es-BO', {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/La_Paz',
+      }).formatToParts(conflict.fecha_hora).map((part) => [part.type, part.value]))
+      return response.status(409).json({
+        message: `Ya hay una defensa a esa hora: ${conflict.codigo_seguimiento} · ${conflict.titulo_tentativo} · ${conflict.tipo === 'PRIVADA' ? 'Defensa privada' : 'Defensa pública'} · ${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}. Elige un horario con al menos 2 horas de diferencia.`,
+        code: 'DEFENSE_TIME_CONFLICT',
+        conflict: {
+          projectId: conflict.id,
+          code: conflict.codigo_seguimiento,
+          title: conflict.titulo_tentativo,
+          type: conflict.tipo,
+          scheduledAt: conflict.fecha_hora,
+        },
       })
     }
 
@@ -4155,7 +4411,7 @@ app.get('/api/tutor/dashboard', requireTutor, async (request, response, next) =>
              profile.numero_version, profile.subida_en,
              current_review.revision_id, current_review.decision AS review_decision,
              defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-             defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar,
+             defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
              COALESCE(review_summary.items, '[]'::json) AS team_reviews
       FROM titulacion.asignaciones_proyecto a
       JOIN titulacion.proyectos p ON p.id = a.proyecto_id
@@ -4195,6 +4451,7 @@ app.get('/api/tutor/dashboard', requireTutor, async (request, response, next) =>
         FROM titulacion.defensas_programadas
         WHERE proyecto_id = p.id
       ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
       LEFT JOIN LATERAL (
         SELECT r.id AS revision_id, r.decision, d.tipo_documento AS document_type
         FROM titulacion.rondas_revision rr
@@ -4563,45 +4820,15 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     }
     if (!hasObservations && !isPrivateDefense && !isPublicDefense) {
       await ensurePrivateDefenseDocument(databaseClient, { projectId, title: project.titulo_tentativo, createdByUserId: request.session.usuario_id })
-      const students = await databaseClient.query(
-        `SELECT u.id AS usuario_id, u.correo
-         FROM titulacion.proyecto_estudiantes pe
-         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
-         JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
-         WHERE pe.proyecto_id = $1 AND pe.activo`,
-        [projectId],
-      )
-      for (const student of students.rows) await createNotification(databaseClient, {
-        userId: student.usuario_id,
-        recipientEmail: student.correo,
-        projectId,
-        type: 'DOCUMENTO_PRIVADO_HABILITADO',
-        title: 'Documento para defensa privada habilitado',
-        message: `El perfil ${project.codigo_seguimiento} fue aprobado. Ya puedes adjuntar el documento para defensa privada.`,
-        link: '/documentos',
-        queueEmail: true,
-      })
+      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO' })
     }
     if (!hasObservations && isPrivateDefense) {
       await ensurePublicDefenseDocument(databaseClient, { projectId, title: project.titulo_tentativo, createdByUserId: request.session.usuario_id })
-      const students = await databaseClient.query(
-        `SELECT u.id AS usuario_id, u.correo
-         FROM titulacion.proyecto_estudiantes pe
-         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
-         JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
-         WHERE pe.proyecto_id = $1 AND pe.activo`,
-        [projectId],
-      )
-      for (const student of students.rows) await createNotification(databaseClient, {
-        userId: student.usuario_id,
-        recipientEmail: student.correo,
-        projectId,
-        type: 'DOCUMENTO_PUBLICO_HABILITADO',
-        title: 'Documento para defensa pública habilitado',
-        message: `El documento para defensa privada de ${project.codigo_seguimiento} fue aprobado. Ya puedes adjuntar el documento final para defensa pública.`,
-        link: '/documentos',
-        queueEmail: true,
-      })
+      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO' })
+    }
+    if (!hasObservations && isPublicDefense) {
+      await notifyAdministratorsOfPublicDefenseApproval(databaseClient, { projectId, code: project.codigo_seguimiento, title: project.titulo_tentativo })
+      await notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code: project.codigo_seguimiento })
     }
     await databaseClient.query('COMMIT')
     return response.json({ message: hasObservations ? 'Evaluación registrada. La ronda se cerró con observaciones y el documento fue devuelto al estudiante.' : (isPublicDefense ? 'Documento aprobado para defensa pública.' : isPrivateDefense ? 'Documento aprobado para defensa privada; se habilitó el documento final.' : 'Perfil aprobado; se habilitó el documento para defensa privada.') })
@@ -4646,12 +4873,12 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
               rr.id AS round_id, rr.numero_ronda, rr.fecha_solicitud, rr.cerrada_en,
               p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo, p.descripcion,
               p.objetivo_general, g.nombre AS gestion_nombre, m.nombre AS modalidad_nombre,
-              f.nombre AS fase_nombre, f.codigo AS fase_codigo, ep.nombre AS estado_nombre,
+              f.nombre AS fase_nombre, f.codigo AS fase_codigo, ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
               document.id AS document_id, document.tipo_documento AS document_type, version.id AS version_id, version.numero_version,
               version.nombre_archivo, version.subida_en,
               students.nombres_estudiantes, students.registros_estudiantes,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar,
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
               COALESCE(observations.items, '[]'::json) AS observations,
               COALESCE(team.items, '[]'::json) AS team_reviews
        FROM titulacion.revisiones r
@@ -4673,6 +4900,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
          FROM titulacion.defensas_programadas
          WHERE proyecto_id = p.id
        ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
        JOIN LATERAL (
          SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ' ORDER BY u.apellidos, u.nombres) AS nombres_estudiantes,
                 string_agg(e.registro_universitario, ', ' ORDER BY e.registro_universitario) AS registros_estudiantes
@@ -4729,10 +4957,10 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
       `SELECT DISTINCT ON (p.id)
               p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo,
               f.codigo AS fase_codigo, f.nombre AS fase_nombre,
-              ep.nombre AS estado_nombre,
+              ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
               students.nombres_estudiantes,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
        FROM titulacion.asignaciones_proyecto a
        JOIN titulacion.proyectos p ON p.id = a.proyecto_id
        JOIN titulacion.fases f ON f.id = p.fase_actual_id
@@ -4753,6 +4981,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
          FROM titulacion.defensas_programadas
          WHERE proyecto_id = p.id
        ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
        WHERE a.docente_id = $1
          AND a.activo
          AND a.fecha_fin IS NULL
@@ -4777,11 +5006,12 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
       phase: review.fase_nombre,
       phaseCode: review.fase_codigo,
       status: review.estado_nombre,
+      statusCode: review.estado_codigo,
       defenses: review.assignment_active && !review.assignment_finished_at
         ? defenseSchedulesPayload(review)
         : {
-            private: { available: false, scheduledAt: null, location: null },
-            public: { available: false, scheduledAt: null, location: null },
+            private: { available: false, scheduledAt: null, location: null, documentUploaded: Boolean(review.documento_privado_subido) },
+            public: { available: false, scheduledAt: null, location: null, documentUploaded: Boolean(review.documento_publico_subido) },
           },
       students: review.nombres_estudiantes ?? 'Estudiante no disponible',
       registrations: review.registros_estudiantes ?? '',
@@ -4818,6 +5048,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
         phase: project.fase_nombre,
         phaseCode: project.fase_codigo,
         status: project.estado_nombre,
+        statusCode: project.estado_codigo,
         students: project.nombres_estudiantes ?? 'Estudiante no disponible',
         defenses: defenseSchedulesPayload(project),
       })),
@@ -4857,7 +5088,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
       `SELECT r.id AS review_id, r.decision AS current_decision,
               rr.id AS round_id, rr.numero_ronda, rr.cerrada_en,
               a.id AS assignment_id,
-              p.id AS project_id, p.codigo_seguimiento, p.estado_actual_id, p.fase_actual_id,
+              p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo, p.estado_actual_id, p.fase_actual_id,
               ep.codigo AS estado_codigo, document.tipo_documento AS document_type
        FROM titulacion.revisiones r
        JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id
@@ -4988,42 +5219,44 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
       if (!hasObservations && !isPrivateDefense && !isPublicDefense) {
         await ensurePrivateDefenseDocument(databaseClient, {
           projectId: review.project_id,
-          title: review.codigo_seguimiento,
+          title: review.titulo_tentativo,
           createdByUserId: request.session.usuario_id,
         })
+        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO' })
       }
       if (!hasObservations && isPrivateDefense) {
         await ensurePublicDefenseDocument(databaseClient, {
           projectId: review.project_id,
-          title: review.codigo_seguimiento,
+          title: review.titulo_tentativo,
           createdByUserId: request.session.usuario_id,
         })
+        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO' })
       }
-      const students = await databaseClient.query(
-        `SELECT u.id AS usuario_id, u.correo
-         FROM titulacion.proyecto_estudiantes pe
-         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
-         JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
-         WHERE pe.proyecto_id = $1 AND pe.activo`,
-        [review.project_id],
-      )
-      for (const student of students.rows) {
-        await createNotification(databaseClient, {
-          userId: student.usuario_id,
-          recipientEmail: student.correo,
-          projectId: review.project_id,
-          type: hasObservations ? 'REVISION_DEVUELTA' : isPublicDefense ? 'DEFENSA_PUBLICA_APROBADA' : isPrivateDefense ? 'DOCUMENTO_PUBLICO_HABILITADO' : 'DOCUMENTO_PRIVADO_HABILITADO',
-          title: hasObservations ? 'Documento devuelto con observaciones' : isPublicDefense ? 'Documento aprobado para defensa pública' : isPrivateDefense ? 'Documento para defensa pública habilitado' : 'Documento para defensa privada habilitado',
-          message: hasObservations
-            ? `El documento ${review.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.`
-            : isPublicDefense
-              ? `El documento final ${review.codigo_seguimiento} fue ratificado para defensa pública por tutor y revisores.`
-              : isPrivateDefense
-              ? `El documento ${review.codigo_seguimiento} fue aprobado por tutor y revisores para la defensa privada.`
-              : `El perfil ${review.codigo_seguimiento} fue aprobado. Ya puedes adjuntar el documento para defensa privada.`,
-          link: hasObservations || isPrivateDefense || !isPublicDefense ? '/documentos' : '/student',
-          queueEmail: hasObservations || isPrivateDefense || isPublicDefense,
-        })
+      if (!hasObservations && isPublicDefense) {
+        await notifyAdministratorsOfPublicDefenseApproval(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, title: review.titulo_tentativo })
+        await notifyStudentsPublicDefenseApproved(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento })
+      }
+      if (hasObservations) {
+        const students = await databaseClient.query(
+          `SELECT u.id AS usuario_id, u.correo
+           FROM titulacion.proyecto_estudiantes pe
+           JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+           JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
+           WHERE pe.proyecto_id = $1 AND pe.activo`,
+          [review.project_id],
+        )
+        for (const student of students.rows) {
+          await createNotification(databaseClient, {
+            userId: student.usuario_id,
+            recipientEmail: student.correo,
+            projectId: review.project_id,
+            type: 'REVISION_DEVUELTA',
+            title: 'Documento devuelto con observaciones',
+            message: `El documento ${review.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.`,
+            link: '/documentos',
+            queueEmail: true,
+          })
+        }
       }
       roundResult = hasObservations ? 'observed' : isPublicDefense ? 'public-defense-approved' : isPrivateDefense ? 'private-defense-approved' : 'profile-approved'
     }
@@ -5135,7 +5368,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
                 m.nombre AS modalidad_nombre, f.nombre AS fase_nombre, f.codigo AS fase_codigo,
                 ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
                 defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-                defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar,
+                defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
                 (
                   f.codigo = 'REGISTRO'
                   AND ep.codigo = 'REGISTRADO'
@@ -5171,6 +5404,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
            FROM titulacion.defensas_programadas
            WHERE proyecto_id = p.id
          ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
          WHERE pe.estudiante_id = $1 AND pe.activo
          ORDER BY p.registrado_en DESC
          LIMIT 1`,
@@ -5253,7 +5487,7 @@ app.get('/api/student/overview', requireStudent, async (request, response, next)
               m.nombre AS modalidad_nombre, f.nombre AS fase_nombre, f.codigo AS fase_codigo,
               ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar,
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
               (
                 f.codigo = 'REGISTRO'
                 AND ep.codigo = 'REGISTRADO'
@@ -5289,6 +5523,7 @@ app.get('/api/student/overview', requireStudent, async (request, response, next)
            FROM titulacion.defensas_programadas
            WHERE proyecto_id = p.id
          ) defense_schedule ON true
+       ${defenseDocumentsJoin('p')}
        WHERE pe.estudiante_id = $1 AND pe.activo
        ORDER BY p.registrado_en DESC
        LIMIT 1`,
@@ -5878,17 +6113,15 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
       [selected.proyecto_id],
     )
     for (const tutor of tutors.rows) {
-      // La ronda de defensa pública ya avisa al tutor y a ambos revisores.
+      // Las rondas de defensa privada y pública ya avisan al tutor y a ambos revisores.
       // Evitamos duplicar ese aviso con el mensaje genérico de actualización.
-      if (selected.tipo_documento === 'DOCUMENTO_PUBLICO') continue
+      if (selected.tipo_documento === 'DOCUMENTO_PUBLICO' || selected.tipo_documento === 'DOCUMENTO_PRIVADO') continue
       await createNotification(databaseClient, {
         userId: tutor.usuario_id,
         projectId: selected.proyecto_id,
         type: 'DOCUMENTO_ACTUALIZADO_TUTOR',
-        title: selected.tipo_documento === 'DOCUMENTO_PRIVADO' ? 'Nuevo documento para defensa privada' : 'Nueva versión del perfil',
-        message: selected.tipo_documento === 'DOCUMENTO_PRIVADO'
-          ? `El estudiante adjuntó la versión V${inserted.rows[0].numero_version} del documento para defensa privada ${project.codigo_seguimiento}.`
-          : `El estudiante adjuntó la versión V${inserted.rows[0].numero_version} del perfil ${project.codigo_seguimiento}.`,
+        title: 'Nueva versión del perfil',
+        message: `El estudiante adjuntó la versión V${inserted.rows[0].numero_version} del perfil ${project.codigo_seguimiento}.`,
         link: '/tutor/proyectos',
       })
     }
@@ -6226,11 +6459,13 @@ if (!process.env.VERCEL && isMainModule) {
       console.log(`API de Seguimiento de Titulación disponible en http://127.0.0.1:${port}`)
     })
     void runPendingReviewReminders().catch((error) => console.error('No fue posible enviar los recordatorios de revisión:', error))
+    if (runDocumentRemindersLocally) void runMissingDefenseDocumentReminders().catch((error) => console.error('No fue posible enviar los recordatorios de documento:', error))
     void processPendingPushDeliveries().catch((error) => console.error('No fue posible procesar entregas Web Push:', error))
     setInterval(() => { void processPendingPushDeliveries().catch(() => console.error('Reintento Web Push pendiente.')) }, 60000).unref()
     setInterval(() => { void processPendingEmails({ limit: 20 }).catch(() => console.error('Reintento de correos pendiente.')) }, 60000).unref()
     setInterval(() => {
       void runPendingReviewReminders().catch((error) => console.error('No fue posible enviar los recordatorios de revisión:', error))
+      if (runDocumentRemindersLocally) void runMissingDefenseDocumentReminders().catch((error) => console.error('No fue posible enviar los recordatorios de documento:', error))
       void processPendingPushDeliveries().catch((error) => console.error('No fue posible procesar entregas Web Push:', error))
     }, reviewReminderIntervalMs).unref()
   }).catch((error) => {

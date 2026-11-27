@@ -51,6 +51,7 @@ En PowerShell, completa `.env` con las credenciales locales antes de iniciar. El
 - `APP_BASE_URL`: URL pública usada en los enlaces por correo. En Vercel puede omitirse.
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`: envío de correo.
 - `CRON_SECRET`: protege los endpoints programados.
+- `RUN_DOCUMENT_REMINDERS_LOCALLY`: `true` ejecuta en local (al arrancar y cada hora) los recordatorios de documento de defensa; por defecto está apagado. No afecta al cron de Vercel.
 - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`: Web Push.
 - `NEON_DATABASE_URL`, `PG_DUMP_PATH`, `PG_RESTORE_PATH`: migración opcional a Neon.
 - `API_URL`, `QA_STUDENT_EMAIL`, `QA_STUDENT_PASSWORD`: pruebas opcionales; no son necesarias para ejecutar la aplicación.
