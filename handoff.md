@@ -75,7 +75,12 @@ Siguiente hito: endurecer migraciones/arranque en frío y el pool de conexiones 
   - Bug corregido: el revisor pasaba `codigo_seguimiento` como título; ahora pasa `titulo_tentativo`. No hay filas afectadas.
   - Push a admins reales en QA: sin solución limpia; se mitiga con una API de QA con VAPID inválidas y `cancelDeliveries()`.
   - Build, `qa:defenses`, `qa:reviewer` y `qa:tutor` con exit 0.
-- **Pendiente:** el fixture de UI sigue en la base para la revisión del usuario. Limpiar con `node <scratchpad>/ui-fixture-cleanup.mjs` antes del push. Después: aprobación del usuario, commit, push a `BranchPedro`, merge a `main` y deploy manual a Vercel.
+- **Publicado (aprobación del usuario):**
+  - Fixture de UI borrado (4 proyectos, 8 usuarios).
+  - Commit `18afb6b` en `BranchPedro` y `main` (fast-forward).
+  - Deploy manual `dpl_CP6cb3jKPfdXjfriTNnFybh1fp94` READY desde `git archive 18afb6b`. Comprobación básica en producción: web 200; `/api/auth/session` y `/api/admin/defense-calendar` responden 401 sin sesión.
+  - El CLI de Vercel tenía iniciada otra cuenta (`pedrorolonfenalti675`). El usuario hizo logout y login con `pedrofenalti2003-2199`; scope `seguimiento-proyectos-titulacion`.
+- (Histórico) El fixture de UI quedó en la base durante la revisión del usuario. Limpiar con `node <scratchpad>/ui-fixture-cleanup.mjs` antes del push. Después: aprobación del usuario, commit, push a `BranchPedro`, merge a `main` y deploy manual a Vercel.
 
 ### 2026-11-21 · fondo del login en HD
 - El usuario aportó la foto de la facultad en 1600x900 (`logo univalle HD.jpeg` en Descargas); reemplaza `src/assets/login-facultad.jpg` (antes 500x333). Se quitó el blur de 2px; se mantiene la capa guinda. Verificado a 1280 y 390.
