@@ -237,10 +237,10 @@ type ProjectCatalog = {
   modalities: { id: string; code: string; name: string; careerId: string }[]
   students: { id: string; name: string; registration: string | null; careerId: string; career: string }[]
 }
-type AdminStaff = { id: string; name: string; email: string; roles: ('TUTOR' | 'REVISOR')[] }
+type AdminStaff = { id: string; name: string; email: string; roles: ('TUTOR' | 'REVISOR' | 'DAAP')[] }
 type AdminAssignment = {
   id: string
-  type: 'TUTOR' | 'REVISOR_1' | 'REVISOR_2'
+  type: 'TUTOR' | 'REVISOR_1' | 'REVISOR_2' | 'DAAP'
   active: boolean
   teacherId: string
   teacher: string
@@ -1774,6 +1774,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
   const [tutorId, setTutorId] = useState('')
   const [reviewer1Id, setReviewer1Id] = useState('')
   const [reviewer2Id, setReviewer2Id] = useState('')
+  const [daapId, setDaapId] = useState('')
   const [profileVersionId, setProfileVersionId] = useState('')
   const [cancelReason, setCancelReason] = useState('')
   const [confirming, setConfirming] = useState<'close' | 'cancel' | null>(null)
@@ -1787,6 +1788,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
       setTutorId(payload.assignments.find((item) => item.type === 'TUTOR')?.teacherId ?? '')
       setReviewer1Id(payload.assignments.find((item) => item.type === 'REVISOR_1')?.teacherId ?? '')
       setReviewer2Id(payload.assignments.find((item) => item.type === 'REVISOR_2')?.teacherId ?? '')
+      setDaapId(payload.assignments.find((item) => item.type === 'DAAP' && item.active)?.teacherId ?? '')
       setProfileVersionId(payload.profiles[0]?.versionId ?? '')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'No fue posible cargar el proyecto.')
@@ -1825,6 +1827,22 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
       await loadDetail()
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'No fue posible actualizar los responsables.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  async function submitDaap(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setIsSubmitting(true)
+    setMessage('')
+    try {
+      const result = await api<{ message: string }>(`/api/admin/projects/${projectId}/daap`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ daapId }) })
+      setMessage(result.message)
+      await onRefresh()
+      await loadDetail()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'No fue posible asignar el DAAP.')
     } finally {
       setIsSubmitting(false)
     }
@@ -1880,6 +1898,9 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
 
   const tutors = detail?.staff.filter((item) => item.roles.includes('TUTOR')) ?? []
   const reviewers = detail?.staff.filter((item) => item.roles.includes('REVISOR')) ?? []
+  const currentDaap = detail?.assignments.find((item) => item.type === 'DAAP' && item.active)
+  const engagedTeacherIds = new Set(detail?.assignments.filter((item) => item.type !== 'DAAP' && (item.type === 'TUTOR' ? !item.finishedAt : item.active)).map((item) => item.teacherId))
+  const daapCandidates = detail?.staff.filter((item) => item.roles.includes('DAAP') && !engagedTeacherIds.has(item.id)) ?? []
   const isCancelled = detail?.project.statusCode === 'ANULADO'
   const isFinalized = detail?.project.statusCode === 'FINALIZADO'
   const tutorAssignment = detail?.assignments.find((item) => item.type === 'TUTOR')
@@ -1907,11 +1928,12 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
         {!isClosed && <div className="admin-operation-grid">
           <form className="admin-operation-card" onSubmit={(event) => void submitTutor(event)}><div className="admin-operation-heading"><Icon name="user" /><div><p>Paso 1</p><h2>Tutor propuesto</h2></div></div><p>Durante una ronda abierta, el tutor actual conserva su evaluación pendiente hasta que el reemplazo acepte.</p><label className="form-field"><span>Tutor <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setTutorId(event.target.value)} value={tutorId}><option value="">Selecciona un tutor</option>{tutors.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><p className={tutorConfirmed ? 'admin-assignment-state is-confirmed' : 'admin-assignment-state'}>{pendingTutorReplacement ? `${pendingTutorReplacement.teacher} debe aceptar el reemplazo; ${tutorAssignment?.teacher} conserva la ronda actual.` : tutorConfirmed ? `Tutor confirmado: ${tutorAssignment?.teacher}` : tutorAssignment ? `Esperando respuesta de ${tutorAssignment.teacher}.` : 'Aún no se propuso un tutor.'}</p><button className="secondary-button" disabled={isSubmitting || !tutorId} type="submit">{hasOpenRound && tutorAssignment ? 'Proponer reemplazo del tutor' : tutorAssignment ? 'Cambiar tutor propuesto' : 'Enviar invitación al tutor'}</button></form>
           <form className="admin-operation-card" onSubmit={(event) => void submitAssignments(event)}><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>Paso 2</p><h2>Asignar revisores</h2></div></div><p>{hasOpenRound ? 'La ronda está en curso. Si reemplazas a un revisor que aún no emitió dictamen, su evaluación pendiente se transferirá al nuevo revisor.' : tutorConfirmed ? 'El tutor aceptó la invitación. Define Revisor 1 y Revisor 2; el tutor recibirá una notificación cuando el equipo quede asignado.' : 'La asignación se habilitará cuando el tutor propuesto acepte la invitación.'}</p><label className="form-field"><span>Revisor 1 <b>*</b></span><select disabled={isSubmitting || !tutorConfirmed} onChange={(event) => setReviewer1Id(event.target.value)} value={reviewer1Id}><option value="">Selecciona al Revisor 1</option>{reviewers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="form-field"><span>Revisor 2 <b>*</b></span><select disabled={isSubmitting || !tutorConfirmed} onChange={(event) => setReviewer2Id(event.target.value)} value={reviewer2Id}><option value="">Selecciona al Revisor 2</option>{reviewers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button className="primary-button" disabled={isSubmitting || !tutorConfirmed || !reviewer1Id || !reviewer2Id} type="submit">{hasOpenRound ? 'Guardar cambios y reasignar pendientes' : 'Guardar equipo evaluador'}</button></form>
+          <form className="admin-operation-card" onSubmit={(event) => void submitDaap(event)}><div className="admin-operation-heading"><Icon name="user" /><div><h2>DAAP del proyecto</h2></div></div><p>Aprueba el documento privado antes de la defensa. No puede ser tutor ni revisor del mismo proyecto.</p>{!currentDaap && detail.project.phaseCode === 'DOCUMENTO_PRIVADO' && <p className="admin-assignment-state">Falta asignar DAAP</p>}<label className="form-field"><span>DAAP <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setDaapId(event.target.value)} value={daapId}><option value="">Selecciona al DAAP</option>{daapCandidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><p className={currentDaap ? 'admin-assignment-state is-confirmed' : 'admin-assignment-state'}>{currentDaap ? `DAAP actual: ${currentDaap.teacher}` : 'Aún no se asignó un DAAP.'}</p><button className="secondary-button" disabled={isSubmitting || !daapId || daapId === currentDaap?.teacherId} type="submit">{currentDaap ? 'Cambiar DAAP' : 'Asignar DAAP'}</button></form>
           {detail.rounds.length === 0 && <form className="admin-operation-card" onSubmit={(event) => void startReview(event)}><div className="admin-operation-heading"><Icon name="file" /><div><p>Paso 3</p><h2>Habilitar primera revisión</h2></div></div><p>{firstReviewReady ? 'Selecciona la versión del perfil para habilitarla al tutor y a los dos revisores. Si siguen pendientes, recibirán recordatorios desde el segundo día.' : 'Esta acción se habilita cuando el tutor haya aceptado, estén asignados los dos revisores y no exista una ronda abierta.'}</p><label className="form-field"><span>Versión del perfil <b>*</b></span><select disabled={isSubmitting || detail.profiles.length === 0} onChange={(event) => setProfileVersionId(event.target.value)} value={profileVersionId}><option value="">Selecciona una versión</option>{detail.profiles.map((item) => <option key={item.versionId} value={item.versionId}>V{item.version} · {item.filename}</option>)}</select></label><button className="primary-button" disabled={isSubmitting || !firstReviewReady || detail.profiles.length === 0 || !profileVersionId} type="submit">Habilitar revisión</button></form>}
         </div>}
 
 
-        <section className="admin-operation-card admin-round-history"><div className="admin-operation-heading"><Icon name="clipboard" /><div><h2>Rondas de revisión</h2></div></div>{detail.rounds.length === 0 ? <p className="admin-empty-copy">Sin rondas</p> : <div className="admin-round-list">{detail.rounds.map((round) => <article className={round.closedAt ? 'admin-round is-closed' : 'admin-round'} key={round.id}><div><strong>Ronda {round.number} · {reviewRoundDocumentLabel(round.documentType)} V{round.version}</strong><span>Habilitada: {formatDate(round.requestedAt)}</span></div><div className="admin-reviewers">{round.reviews.map((review) => <span key={review.id}><b>{review.assignmentType === 'TUTOR' ? 'T' : review.assignmentType === 'REVISOR_1' ? 'R1' : 'R2'}</b>{review.reviewer}: {review.decision}{review.openObservations > 0 ? ` · ${review.openObservations} observación(es)` : ''}</span>)}</div></article>)}</div>}</section>
+        <section className="admin-operation-card admin-round-history"><div className="admin-operation-heading"><Icon name="clipboard" /><div><h2>Rondas de revisión</h2></div></div>{detail.rounds.length === 0 ? <p className="admin-empty-copy">Sin rondas</p> : <div className="admin-round-list">{detail.rounds.map((round) => <article className={round.closedAt ? 'admin-round is-closed' : 'admin-round'} key={round.id}><div><strong>Ronda {round.number} · {reviewRoundDocumentLabel(round.documentType)} V{round.version}</strong><span>Habilitada: {formatDate(round.requestedAt)}</span></div><div className="admin-reviewers">{round.reviews.map((review) => <span key={review.id}><b>{review.assignmentType === 'TUTOR' ? 'T' : review.assignmentType === 'REVISOR_1' ? 'R1' : review.assignmentType === 'DAAP' ? 'DAAP' : 'R2'}</b>{review.reviewer}: {review.decision}{review.openObservations > 0 ? ` · ${review.openObservations} observación(es)` : ''}</span>)}</div></article>)}</div>}</section>
 
         {!isClosed && <section className="admin-operation-card admin-close-card"><div className="admin-operation-heading"><Icon name="check" /><div><h2>Cerrar proyecto</h2></div></div><p>{detail.closure.eligible ? `La ronda pública ${detail.closure.roundNumber ?? ''} fue aprobada por tutor, Revisor 1 y Revisor 2. El proyecto está listo para finalizar.` : detail.closure.reason}</p><button className="primary-button" disabled={isSubmitting || !detail.closure.eligible} onClick={() => setConfirming('close')} type="button">Cerrar proyecto</button></section>}
 

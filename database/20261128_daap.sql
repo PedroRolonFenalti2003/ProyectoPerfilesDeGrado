@@ -9,3 +9,6 @@ ON CONFLICT (codigo) DO NOTHING;
 
 ALTER TABLE titulacion.rondas_revision ADD COLUMN IF NOT EXISTS es_daap boolean NOT NULL DEFAULT false;
 ALTER TABLE titulacion.rondas_revision ADD COLUMN IF NOT EXISTS habilitar_con_defensa boolean NOT NULL DEFAULT false;
+
+-- La asignación por proyecto usa un enum; sin este valor no se puede asignar DAAP.
+ALTER TYPE titulacion.tipo_asignacion ADD VALUE IF NOT EXISTS 'DAAP';

@@ -1440,17 +1440,17 @@ async function staffWithRole(databaseClient, { teacherId, roleCode }) {
   return staff.rows[0] ?? null
 }
 
-async function openReviewRoundForProject(databaseClient, projectId) {
+async function openReviewRoundForProject(databaseClient, projectId, { daap = false } = {}) {
   const result = await databaseClient.query(
     `SELECT rr.id
      FROM titulacion.rondas_revision rr
      JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
      JOIN titulacion.documentos d ON d.id = vd.documento_id
-     WHERE d.proyecto_id = $1 AND rr.cerrada_en IS NULL
+     WHERE d.proyecto_id = $1 AND rr.cerrada_en IS NULL AND rr.es_daap = $2
      ORDER BY rr.fecha_solicitud DESC
      LIMIT 1
      FOR UPDATE OF rr`,
-    [projectId],
+    [projectId, daap],
   )
   return result.rows[0] ?? null
 }
@@ -1477,6 +1477,31 @@ async function transferPendingReview(databaseClient, { round, previousAssignment
   return { transferred: true, reviewId: review.id }
 }
 
+async function activeDaapAssignment(databaseClient, projectId) {
+  const result = await databaseClient.query(
+    `SELECT a.id, a.docente_id, d.usuario_id, u.correo
+     FROM titulacion.asignaciones_proyecto a
+     JOIN titulacion.docentes d ON d.id = a.docente_id
+     JOIN titulacion.usuarios u ON u.id = d.usuario_id
+     WHERE a.proyecto_id = $1 AND a.tipo = 'DAAP' AND a.activo
+     LIMIT 1`,
+    [projectId],
+  )
+  return result.rows[0] ?? null
+}
+
+// Un docente no puede ser DAAP y tutor (activo o invitado) o revisor del mismo proyecto.
+async function teacherIsTutorOrReviewer(databaseClient, projectId, teacherId) {
+  const result = await databaseClient.query(
+    `SELECT 1 FROM titulacion.asignaciones_proyecto
+     WHERE proyecto_id = $1 AND docente_id = $2
+       AND ((tipo = 'TUTOR' AND fecha_fin IS NULL) OR (tipo IN ('REVISOR_1', 'REVISOR_2') AND activo))
+     LIMIT 1`,
+    [projectId, teacherId],
+  )
+  return result.rowCount > 0
+}
+
 async function replaceProjectAssignment(databaseClient, { project, type, staff, assignedByUserId }) {
   const current = await databaseClient.query(
     `SELECT id, docente_id, activo, fecha_fin
@@ -1495,7 +1520,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
     return { changed: false, assignmentId: activeAssignment?.id ?? pendingTutorAssignment?.id ?? null, pendingReviewTransferred: false, pendingTutorHandoff: false }
   }
 
-  const openRound = await openReviewRoundForProject(databaseClient, project.id)
+  const openRound = await openReviewRoundForProject(databaseClient, project.id, { daap: type === 'DAAP' })
   const pendingTutorHandoff = type === 'TUTOR' && Boolean(activeAssignment && openRound)
   const assignmentsToFinish = pendingTutorHandoff
     ? current.rows.filter((item) => !item.activo)
@@ -1510,7 +1535,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
        WHERE id = ANY($1::uuid[])`,
       [
         assignmentsToFinish.map((item) => item.id),
-        `${type === 'TUTOR' ? 'Tutoría' : 'Revisión'} reasignada por Administración.`,
+        type === 'DAAP' ? 'DAAP reasignado por Administración.' : `${type === 'TUTOR' ? 'Tutoría' : 'Revisión'} reasignada por Administración.`,
       ],
     )
   }
@@ -1530,7 +1555,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
         ? pendingTutorHandoff
           ? 'Tutor propuesto para reemplazar la tutoría durante una ronda abierta; pendiente de aceptación.'
           : 'Tutor asignado por Administración; pendiente de aceptación.'
-        : 'Revisor asignado por Administración.',
+        : type === 'DAAP' ? 'DAAP asignado por Administración.' : 'Revisor asignado por Administración.',
     ],
   )
 
@@ -1554,6 +1579,17 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
         : `Administración te invita a acompañar el proyecto ${project.codigo_seguimiento}. Responde desde el Portal del Tutor.`,
       link: '/tutor/invitaciones',
       queueEmail: true,
+    })
+  } else if (type === 'DAAP') {
+    await createNotification(databaseClient, {
+      userId: staff.usuario_id,
+      projectId: project.id,
+      type: pendingReview.transferred ? 'DAAP_REVISION_REASIGNADA' : 'DAAP_ASIGNADO',
+      title: pendingReview.transferred ? 'Revisión DAAP reasignada' : 'Designación como DAAP',
+      message: pendingReview.transferred
+        ? `Administración te asignó la aprobación pendiente del proyecto ${project.codigo_seguimiento}. Ingresa para registrar tu decisión.`
+        : `Administración te designó como DAAP del proyecto ${project.codigo_seguimiento}.`,
+      link: pendingReview.transferred ? '/daap/pendientes' : '/daap',
     })
   } else {
     await createNotification(databaseClient, {
@@ -3621,7 +3657,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
          JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
          JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
          JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
-         WHERE d.activo AND r.codigo IN ('TUTOR', 'REVISOR')
+         WHERE d.activo AND r.codigo IN ('TUTOR', 'REVISOR', 'DAAP')
          GROUP BY d.id, u.id
          ORDER BY u.apellidos, u.nombres`,
       ),
@@ -3633,7 +3669,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
          JOIN titulacion.usuarios u ON u.id = d.usuario_id
          WHERE a.proyecto_id = $1
            AND (a.activo OR (a.tipo = 'TUTOR' AND NOT a.activo AND a.fecha_fin IS NULL))
-         ORDER BY CASE a.tipo WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 ELSE 3 END,
+         ORDER BY CASE a.tipo WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 WHEN 'REVISOR_2' THEN 3 ELSE 4 END,
                   a.activo DESC, a.fecha_asignacion DESC`,
         [projectId],
       ),
@@ -3766,6 +3802,10 @@ app.put('/api/admin/projects/:projectId/assignments', requireAdministrator, asyn
       return response.status(409).json({ message: 'No puedes cambiar responsables en un proyecto cerrado.' })
     }
 
+    if ((await activeDaapAssignment(databaseClient, projectId))?.docente_id === tutorId) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ code: 'DAAP_CONFLICT', message: 'Este docente es el DAAP del proyecto; no puede ser su tutor ni revisor.' })
+    }
     const tutor = await staffWithRole(databaseClient, { teacherId: tutorId, roleCode: 'TUTOR' })
     if (!tutor) {
       await databaseClient.query('ROLLBACK')
@@ -3793,6 +3833,57 @@ app.put('/api/admin/projects/:projectId/assignments', requireAdministrator, asyn
           : 'Se envió la invitación al tutor. Podrás asignar revisores cuando la acepte.'
         : 'El tutor ya tiene una invitación o tutoría activa para este proyecto.',
       changed: Number(change.changed),
+    })
+  } catch (error) {
+    await databaseClient.query('ROLLBACK').catch(() => undefined)
+    return next(error)
+  } finally {
+    databaseClient.release()
+  }
+})
+
+app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (request, response, next) => {
+  const databaseClient = await pool.connect()
+  try {
+    const { projectId } = request.params
+    const daapId = text(request.body?.daapId)
+    if (!isUuid(projectId) || !isUuid(daapId)) {
+      return response.status(422).json({ message: 'Selecciona un DAAP válido para el proyecto.' })
+    }
+
+    await databaseClient.query('BEGIN')
+    const project = await lockedProject(databaseClient, projectId)
+    if (!project) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(404).json({ message: 'El proyecto no existe.' })
+    }
+    if (project.estado_codigo === 'ANULADO' || project.estado_codigo === 'FINALIZADO') {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ message: 'No puedes asignar el DAAP en un proyecto cerrado.' })
+    }
+
+    if (await teacherIsTutorOrReviewer(databaseClient, projectId, daapId)) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ code: 'DAAP_CONFLICT', message: 'El DAAP del proyecto no puede ser su tutor ni uno de sus revisores.' })
+    }
+    const daap = await staffWithRole(databaseClient, { teacherId: daapId, roleCode: 'DAAP' })
+    if (!daap) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ message: 'El DAAP debe estar activo y tener el rol DAAP.' })
+    }
+
+    const change = await replaceProjectAssignment(databaseClient, { project, type: 'DAAP', staff: daap, assignedByUserId: request.session.usuario_id })
+    await recordAudit(databaseClient, request.session, {
+      projectId,
+      action: 'ASIGNAR_DAAP',
+      entity: 'asignaciones_proyecto',
+      detail: { daapId, changed: change.changed, previousAssignmentId: change.previousAssignmentId, roundId: change.roundId },
+    })
+    await databaseClient.query('COMMIT')
+    return response.json({
+      message: change.changed ? 'El DAAP del proyecto fue asignado.' : 'Ese docente ya es el DAAP del proyecto.',
+      changed: Number(change.changed),
+      roundOpened: false, // La Tarea 3 conecta openDaapRound.
     })
   } catch (error) {
     await databaseClient.query('ROLLBACK').catch(() => undefined)
@@ -3846,6 +3937,10 @@ app.put('/api/admin/projects/:projectId/reviewers', requireAdministrator, async 
       return response.status(422).json({ message: 'El tutor confirmado no puede ocupar una de las dos plazas de revisor.' })
     }
 
+    if ([reviewer1Id, reviewer2Id].includes((await activeDaapAssignment(databaseClient, projectId))?.docente_id)) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ code: 'DAAP_CONFLICT', message: 'Este docente es el DAAP del proyecto; no puede ser su tutor ni revisor.' })
+    }
     const [reviewer1, reviewer2] = await Promise.all([
       staffWithRole(databaseClient, { teacherId: reviewer1Id, roleCode: 'REVISOR' }),
       staffWithRole(databaseClient, { teacherId: reviewer2Id, roleCode: 'REVISOR' }),
