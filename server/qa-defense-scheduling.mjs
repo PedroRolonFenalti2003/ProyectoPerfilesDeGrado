@@ -120,6 +120,12 @@ async function setup() {
        VALUES ($1, $2, 'Documento privado QA B', 'DOCUMENTO_PRIVADO', $3) RETURNING id`,
       [projects.B, values.private_phase_id, accounts.StudentB.userId],
     )
+    // B necesita equipo completo: programar crea la ronda del tribunal y exige tutor y dos revisores.
+    await client.query(
+      `INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo, respondida_en)
+       VALUES ($1, $2, 'TUTOR', $5, true, now()), ($1, $3, 'REVISOR_1', $5, true, null), ($1, $4, 'REVISOR_2', $5, true, null)`,
+      [projects.B, accounts.Tutor.teacherId, accounts.ReviewerOne.teacherId, accounts.ReviewerTwo.teacherId, accounts.Admin.userId],
+    )
     const versionB = await insertVersion(client, documentB.rows[0].id, accounts.StudentB.userId, 'privado-qa-b.docx')
     // El documento privado de B ya fue aprobado por el DAAP (ronda DAAP cerrada), así que su defensa se puede programar.
     const daapAssignmentB = await client.query(

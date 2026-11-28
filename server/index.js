@@ -1546,21 +1546,24 @@ async function ensureTribunalRoundForDefense(databaseClient, { project, defenseT
   if (!document || document.has_open || document.has_tribunal || (defenseType === 'PRIVADA' && !document.daap_approved)) {
     return { created: false, roundId: null }
   }
-  try {
-    const result = await (defenseType === 'PRIVADA' ? schedulePrivateDefenseReview : schedulePublicDefenseReview)(databaseClient, {
-      project,
-      documentId: document.document_id,
-      versionId: document.version_id,
-      versionNumber: document.numero_version,
-      session,
-      gateByDefense: true,
-    })
-    return { created: true, roundId: result.roundId }
-  } catch (error) {
-    // Programar nunca exigió equipo completo: sin tutor y dos revisores no hay ronda; la próxima programación la creará.
-    if (String(error.message).startsWith('El proyecto necesita un tutor')) return { created: false, roundId: null }
-    throw error
-  }
+  const team = await databaseClient.query(
+    `SELECT count(DISTINCT a.tipo)::int AS total
+     FROM titulacion.asignaciones_proyecto a
+     JOIN titulacion.docentes teacher ON teacher.id = a.docente_id
+     JOIN titulacion.usuarios u ON u.id = teacher.usuario_id AND u.activo
+     WHERE a.proyecto_id = $1 AND a.tipo IN ('TUTOR', 'REVISOR_1', 'REVISOR_2') AND a.activo AND a.fecha_fin IS NULL`,
+    [project.id],
+  )
+  if (team.rows[0].total !== 3) return { created: false, roundId: null, teamIncomplete: true }
+  const result = await (defenseType === 'PRIVADA' ? schedulePrivateDefenseReview : schedulePublicDefenseReview)(databaseClient, {
+    project,
+    documentId: document.document_id,
+    versionId: document.version_id,
+    versionNumber: document.numero_version,
+    session,
+    gateByDefense: true,
+  })
+  return { created: true, roundId: result.roundId }
 }
 
 async function scheduleCorrectionReview(databaseClient, { project, documentId, versionId, versionNumber, session }) {
@@ -4605,6 +4608,18 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
       [projectId, defenseType, scheduledAt, location, request.session.usuario_id],
     )
     const tribunalRound = await ensureTribunalRoundForDefense(databaseClient, { project, defenseType, session: request.session })
+    if (tribunalRound.teamIncomplete) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ code: 'DEFENSE_TEAM_INCOMPLETE', message: 'Asigna tutor y los dos revisores antes de programar la defensa.' })
+    }
+    const gatedRound = await databaseClient.query(
+      `SELECT 1 FROM titulacion.rondas_revision rr
+       JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+       JOIN titulacion.documentos d ON d.id = vd.documento_id
+       WHERE d.proyecto_id = $1 AND d.tipo_documento = $2 AND rr.cerrada_en IS NULL AND NOT rr.es_daap AND rr.habilitar_con_defensa
+       LIMIT 1`,
+      [projectId, defenseType === 'PRIVADA' ? 'DOCUMENTO_PRIVADO' : 'DOCUMENTO_PUBLICO'],
+    )
     const defenseLabel = defenseType === 'PRIVADA' ? 'defensa privada' : 'defensa pública'
     const formattedDate = new Intl.DateTimeFormat('es-BO', {
       dateStyle: 'full',
@@ -4646,7 +4661,7 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
         projectId,
         type: defenseType === 'PRIVADA' ? 'DEFENSA_PRIVADA_PROGRAMADA' : 'DEFENSA_PUBLICA_PROGRAMADA',
         title: existing.rows[0] ? 'Defensa actualizada' : 'Defensa programada',
-        message: `Administración ${existing.rows[0] ? 'actualizó' : 'programó'} la ${defenseLabel} del proyecto ${project.codigo_seguimiento} para ${formattedDate}, en ${location}. El Formulario ${defenseType === 'PRIVADA' ? '3' : '4'} se habilita desde esa fecha y hora.`,
+        message: `Administración ${existing.rows[0] ? 'actualizó' : 'programó'} la ${defenseLabel} del proyecto ${project.codigo_seguimiento} para ${formattedDate}, en ${location}.${gatedRound.rowCount > 0 ? ` El Formulario ${defenseType === 'PRIVADA' ? '3' : '4'} se habilita desde esa fecha y hora.` : ''}`,
         link: recipient.enlace,
       })
     }
@@ -5517,7 +5532,7 @@ const reviewerDashboard = (assignmentTypes) => async (request, response, next) =
     })
     const payload = reviews.rows.map(reviewPayload)
     // Una revisión sin habilitar (formulario del tribunal antes de la defensa) sigue pendiente aunque aún no se pueda enviar.
-    const pendingReviews = payload.filter((review) => review.canSubmit || (review.formAvailableFrom && review.decision === 'PENDIENTE' && !review.closedAt))
+    const pendingReviews = reviews.rows.filter((row) => row.decision === 'PENDIENTE' && !row.cerrada_en && row.assignment_active && !row.assignment_finished_at).map(reviewPayload)
     const completedReviews = payload.filter((review) => review.decision !== 'PENDIENTE')
     return response.json({
       user: sanitizeUser(session),

@@ -411,6 +411,17 @@ try {
   assert.ok(publicRounds.length === 1 && publicRounds[0].habilitar_con_defensa && !publicRounds[0].cerrada_en && publicRounds[0].reviews === 3, 'public-upload-no-round: ronda gateada creada al programar')
   assert.ok((await noticesOf(P6.id, 'DEFENSA_PUBLICA_PROGRAMADA')).every((row) => /Formulario 4/.test(row.mensaje)), 'public-upload-no-round: Formulario 4')
 
+  // schedule-team-incomplete
+  const P7 = await makeProject('7', { withVersion: true, daapTeacher: d })
+  const daapRound7 = (await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, es_daap, cerrada_en) VALUES ($1, $2, 1, $3, true, now()) RETURNING id`, [P7.versionId, cat.phase_id, adminId])).rows[0].id
+  await pool.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, decidida_en) SELECT $1, id, 'APROBADO', now() FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $2 AND tipo = 'DAAP'`, [daapRound7, P7.id])
+  await pool.query(`UPDATE titulacion.asignaciones_proyecto SET activo = false, fecha_fin = now() WHERE proyecto_id = $1 AND tipo = 'REVISOR_2'`, [P7.id])
+  const incomplete = await (await expect(await putSchedule(P7.id, 'PRIVATE', slot(5)), 409, 'schedule-team-incomplete')).json()
+  assert.equal(incomplete.code, 'DEFENSE_TEAM_INCOMPLETE', 'schedule-team-incomplete: code')
+  assert.equal(incomplete.message, 'Asigna tutor y los dos revisores antes de programar la defensa.', 'schedule-team-incomplete: texto')
+  assert.equal(await schedulesOf(P7.id), 0, 'schedule-team-incomplete: no debe guardar la defensa')
+  assert.equal((await tribunalRounds(P7.id, 'DOCUMENTO_PRIVADO')).length, 0, 'schedule-team-incomplete: sin ronda')
+
   console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado, dictamen y programación con formularios del tribunal verificados.')
 } finally {
   await cleanup().catch((error) => { console.error(error); process.exitCode = 1 })
