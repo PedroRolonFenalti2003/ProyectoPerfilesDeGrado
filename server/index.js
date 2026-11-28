@@ -6078,7 +6078,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
     const feedbackByReview = new Map()
     for (const row of feedback.rows) {
       const current = feedbackByReview.get(row.revision_id) ?? {
-        reviewer: row.assignment_type === 'TUTOR' ? `Revisión del tutor: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2'}: ${row.revisor}`,
+        reviewer: row.assignment_type === 'TUTOR' ? `Revisión del tutor: ${row.revisor}` : row.assignment_type === 'DAAP' ? `Revisión del DAAP: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2'}: ${row.revisor}`,
         roundNumber: row.numero_ronda,
         sourceVersion: row.numero_version,
         comment: row.comentario_general,
@@ -6485,7 +6485,8 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
                 o.estado, o.respuesta_estudiante, o.respondida_en,
                 rr.numero_ronda, source_version.numero_version AS version_origen,
                 response_version.numero_version AS version_respuesta,
-                trim(concat(reviewer.nombres, ' ', reviewer.apellidos)) AS revisor
+                trim(concat(reviewer.nombres, ' ', reviewer.apellidos)) AS revisor,
+                assignment.tipo AS assignment_type
          FROM titulacion.documentos d
          JOIN titulacion.proyecto_estudiantes pe ON pe.proyecto_id = d.proyecto_id AND pe.estudiante_id = $1 AND pe.activo
          JOIN titulacion.versiones_documento source_version ON source_version.documento_id = d.id
@@ -6521,7 +6522,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
         roundNumber: observation.numero_ronda,
         sourceVersion: observation.version_origen,
         responseVersion: observation.version_respuesta,
-        reviewer: observation.revisor,
+        reviewer: observation.assignment_type === 'DAAP' ? `Revisión del DAAP: ${observation.revisor}` : observation.revisor,
       })
       observationsByDocument.set(observation.documento_id, current)
     }

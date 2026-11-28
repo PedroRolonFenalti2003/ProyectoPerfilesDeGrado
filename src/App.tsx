@@ -866,7 +866,7 @@ function defensePendingMessage(defenses: DefenseSchedules) {
   const pending = [
     { label: 'privada', schedule: defenses.private },
     { label: 'pública', schedule: defenses.public },
-  ].filter((item) => item.schedule.available && !item.schedule.scheduledAt)
+  ].filter((item) => item.schedule.available && !item.schedule.scheduledAt && !(item.label === 'privada' && ['PENDIENTE', 'OBSERVADO'].includes(item.schedule.daapStatus ?? '')))
   const missingDocument = pending.filter((item) => !item.schedule.documentUploaded).map((item) => item.label)
   const waiting = pending.filter((item) => item.schedule.documentUploaded).map((item) => `la defensa ${item.label}`)
   return [
@@ -881,7 +881,7 @@ function DefenseScheduleStatus({ defenses, forStudent = false }: { defenses: Def
     { key: 'public', label: 'Defensa pública', schedule: defenses.public },
   ].filter((item) => item.schedule.available)
   if (items.length === 0) return null
-  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : item.schedule.daapStatus === 'PENDIENTE' ? 'Pendiente de aprobación DAAP; la defensa se programará después.' : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
+  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : ['PENDIENTE', 'OBSERVADO'].includes(item.schedule.daapStatus ?? '') ? 'Pendiente de aprobación DAAP; la defensa se programará después.' : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
 }
 
 const timelineToneIcons = { waiting: '⏳', rejected: '✕', ready: '✓' }
@@ -2044,7 +2044,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
           <div className="admin-operation-heading"><Icon name="file" /><div><p>PROGRAMACIÓN DE DEFENSA {kind === 'PRIVATE' ? 'PRIVADA' : 'PÚBLICA'}</p><h2 id="defense-schedule-dialog-title">{selected.title}</h2></div></div>
           <button aria-label="Cerrar programación" className="admin-defense-modal-close" disabled={isSubmitting} onClick={() => setSelectedProjectId('')} type="button">×</button>
         </div>
-        <p>{selected.scheduledAt ? `Programada actualmente para ${formatDate(selected.scheduledAt)} en ${selected.location}.` : 'Registra la convocatoria y se notificará al estudiante, tutor y revisores activos.'}</p>
+        <p>{selected.scheduledAt ? `Programada actualmente para ${formatDate(selected.scheduledAt)} en ${selected.location}.` : `Registra la convocatoria y se notificará al estudiante, tutor, revisores${kind === 'PRIVATE' ? ' y DAAP' : ''} activos.`}</p>
         <div className="admin-defense-form-fields"><label className="form-field"><span>Fecha <b>*</b></span><input disabled={isSubmitting || selected.isClosed} min={defenseInputParts(new Date().toISOString()).date} onChange={(event) => setForm((current) => ({ ...current, date: event.target.value }))} required type="date" value={form.date} /></label><label className="form-field"><span>Hora <b>*</b></span><input disabled={isSubmitting || selected.isClosed} onChange={(event) => setForm((current) => ({ ...current, time: event.target.value }))} required type="time" value={form.time} /></label><label className="form-field"><span>Lugar <b>*</b></span><input disabled={isSubmitting || selected.isClosed} maxLength={500} minLength={3} onChange={(event) => setForm((current) => ({ ...current, location: event.target.value }))} placeholder="Ej.: Auditorio del bloque A" required value={form.location} /></label></div>
         {formError && <p className="admin-defense-form-error" role="alert">{formError}</p>}
         {selected.isClosed ? <p className="admin-empty-copy">El proyecto está cerrado; la programación se conserva solo como consulta.</p> : <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => setSelectedProjectId('')} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting} type="submit">{selected.scheduledAt ? 'Guardar cambios' : `Programar defensa ${defenseLabel}`}</button></div>}
