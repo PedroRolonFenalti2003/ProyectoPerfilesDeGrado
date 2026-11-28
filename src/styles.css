@@ -209,7 +209,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .project-phase-timeline { container: timeline / inline-size; background: #fff; border: 1px solid #e8e1e2; border-radius: 10px; box-shadow: 0 10px 27px rgba(71, 39, 49, .04); margin-bottom: 22px; padding: 20px 24px; }
 .project-phase-timeline > div > p { color: #ae0050; font-size: 10px; font-weight: 800; letter-spacing: .1em; margin: 0 0 4px; }
 .project-phase-timeline h2, .project-phase-timeline h3 { color: #382d30; font-size: 20px; font-weight: 700; margin: 0; }
-.project-phase-timeline ol { display: grid; gap: 10px; grid-template-columns: repeat(7, minmax(0, 1fr)); list-style: none; margin: 19px 0 0; padding: 0; }
+.project-phase-timeline ol { display: grid; gap: 10px; grid-template-columns: repeat(8, minmax(0, 1fr)); list-style: none; margin: 19px 0 0; padding: 0; }
 .project-phase-timeline li { align-items: flex-start; color: #9b9093; display: flex; flex-direction: column; gap: 8px; min-width: 0; position: relative; }
 .project-phase-timeline li:not(:last-child)::after { background: #e8e1e2; content: ''; height: 2px; left: 34px; position: absolute; right: 4px; top: 12px; z-index: 0; }
 .project-phase-timeline li > div { padding-right: 6px; }
@@ -222,6 +222,13 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .project-phase-timeline li.is-complete::after { background: #8bc59a; }
 .project-phase-timeline li.is-current { color: #ae0050; }
 .project-phase-timeline li.is-current > span { background: #f7e2eb; box-shadow: 0 0 0 4px #fff2f6; color: #ae0050; }
+.project-phase-timeline li.is-current.is-waiting { color: #b7791f; }
+.project-phase-timeline li.is-current.is-waiting > span { background: #fdf3dc; box-shadow: 0 0 0 4px #fff8e8; color: #b7791f; }
+.project-phase-timeline li.is-current.is-rejected { color: #b42318; }
+.project-phase-timeline li.is-current.is-rejected > span { background: #fde8e6; box-shadow: 0 0 0 4px #fff3f1; color: #b42318; }
+.project-phase-timeline li.is-current.is-ready { color: #367144; }
+.project-phase-timeline li.is-current.is-ready > span { background: #e6f4e9; box-shadow: 0 0 0 4px #f1faf3; color: #367144; }
+.project-phase-timeline li.is-current:not(.is-default) small { font-weight: 700; }
 .project-phase-timeline.is-in-card { border-radius: 8px; box-shadow: none; margin: 14px 0 0; padding: 14px 16px; }
 .project-phase-timeline.is-in-card h3 { font-size: 14px; }
 /* Vertical cuando el contenedor no da para 7 columnas (móvil o tarjetas angostas). */

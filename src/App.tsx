@@ -74,8 +74,7 @@ type AdministratorUser = UserBase & {
 }
 type User = StudentUser | TutorUser | ReviewerUser | AdministratorUser
 type ReviewParticipant = { assignmentType: string; reviewer: string; decision: string; decidedAt: string | null }
-type DefenseSchedule = { available: boolean; scheduledAt: string | null; location: string | null; documentUploaded: boolean; daapStatus?: string | null; daapAssigned?: boolean }
-type DefenseSchedules = { private: DefenseSchedule; public: DefenseSchedule }
+import { projectTimelineState, timelineSteps, timelineToneLabels, type DefenseSchedules } from './timeline'
 type TutorAssignment = {
   id: string
   projectId: string
@@ -882,29 +881,15 @@ function DefenseScheduleStatus({ defenses, forStudent = false }: { defenses: Def
     { key: 'public', label: 'Defensa pública', schedule: defenses.public },
   ].filter((item) => item.schedule.available)
   if (items.length === 0) return null
-  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
+  return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : item.schedule.daapStatus === 'PENDIENTE' ? 'Pendiente de aprobación DAAP; la defensa se programará después.' : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
 }
 
-const timelineSteps = [
-  { label: 'Perfil', detail: 'Registro' },
-  { label: 'Perfil', detail: 'Revisión' },
-  { label: 'Documento privado', detail: 'Lo sube el estudiante' },
-  { label: 'Defensa privada', detail: 'Dictamen' },
-  { label: 'Documento final', detail: 'Lo sube el estudiante' },
-  { label: 'Defensa pública', detail: 'Ratificación' },
-  { label: 'Cierre', detail: 'Titulación' },
-]
+const timelineToneIcons = { waiting: '⏳', rejected: '✕', ready: '✓' }
 
 function ProjectPhaseTimeline({ phaseCode, statusCode, defenses, inCard = false }: { phaseCode: string | null | undefined; statusCode: string | undefined; defenses: DefenseSchedules; inCard?: boolean }) {
-  const current = statusCode === 'FINALIZADO' ? 7
-    : phaseCode === 'REGISTRO' ? 0
-    : phaseCode === 'REVISION_PERFIL' ? 1
-    : phaseCode === 'DOCUMENTO_PRIVADO' ? (defenses.private.documentUploaded ? 3 : 2)
-    : phaseCode === 'DOCUMENTO_PUBLICO' ? (statusCode === 'APROBADO_INSTITUCIONAL' ? 6 : defenses.public.documentUploaded ? 5 : 4)
-    : phaseCode === 'CIERRE' ? 6
-    : -1
+  const { current, tone } = projectTimelineState({ phaseCode, statusCode, defenses })
   const Heading = inCard ? 'h3' : 'h2'
-  return <section className={`project-phase-timeline${inCard ? ' is-in-card' : ''}`} aria-label="Fases del proyecto"><Heading>Fases de titulación</Heading><ol>{timelineSteps.map((step, index) => <li aria-current={index === current ? 'step' : undefined} className={index < current ? 'is-complete' : index === current ? 'is-current' : ''} key={index}><span>{index < current ? '✓' : index + 1}</span><div><strong>{step.label}</strong><small>{index === current && (index === 2 || index === 4) ? `Pendiente: el estudiante debe subir el documento de defensa ${index === 2 ? 'privada' : 'pública'}` : step.detail}</small></div></li>)}</ol></section>
+  return <section className={`project-phase-timeline${inCard ? ' is-in-card' : ''}`} aria-label="Fases del proyecto"><Heading>Fases de titulación</Heading><ol>{timelineSteps.map((step, index) => <li aria-current={index === current ? 'step' : undefined} className={index < current ? 'is-complete' : index === current ? `is-current is-${tone}` : ''} key={index}><span>{index < current ? '✓' : index + 1}</span><div><strong>{step.label}</strong><small>{index === current && tone !== 'default' ? `${timelineToneIcons[tone]} ${timelineToneLabels[tone]}` : index === current && (index === 2 || index === 5) ? `Pendiente: el estudiante debe subir el documento de defensa ${index === 2 ? 'privada' : 'pública'}` : step.detail}</small></div></li>)}</ol></section>
 }
 
 function ExistingProject({ project, message, rejectionReasons, reviewProgress }: { project: Project; message: string; rejectionReasons: ProjectRejectionReason[]; reviewProgress: Bootstrap['reviewProgress'] }) {
