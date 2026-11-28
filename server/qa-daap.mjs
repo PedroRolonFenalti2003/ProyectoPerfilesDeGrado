@@ -265,7 +265,62 @@ try {
   assert.ok(reopened && !reopened.es_daap && reopened.reviews === 3 && rounds3.length === 2, 'tribunal-correction: ronda del tribunal con 3 revisiones')
   assert.notEqual(await stateOf(P3.id), 'PENDIENTE_APROBACION_DAAP', 'tribunal-correction: no debe pasar por DAAP')
 
-  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto y carga del documento privado verificados.')
+  // ---- decision ----
+  const formatCodes = ['TITULO', 'INDICE', 'ORDEN_GUIA', 'FORMATO', 'NUMERO_HOJAS', 'ETAPAS_INVESTIGACION', 'CRONOGRAMA', 'CITAS', 'REFERENCIAS', 'REDACCION']
+  const backgroundCodes = ['PROBLEMA', 'JUSTIFICACION', 'FUENTES', 'ANALISIS_LITERATURA', 'PERSPECTIVA_TEORICA', 'VINCULO_TEORIA', 'VIABILIDAD_OBJETIVOS', 'COHERENCIA_OBJETIVOS', 'METODOLOGIA_PERTINENTE', 'METODOLOGIA_RESPONDE']
+  const matrix = (codes, value) => codes.map((code) => ({ code, value }))
+  const P4 = await makeProject('4', { daapTeacher: d })
+  await expect(await uploadVersion(P4), 201, 'decision-setup')
+  const daapCookie = (await login(d.email)).cookie
+  const daapGet = (path, cookie = daapCookie) => fetch(`${apiUrl}${path}`, { headers: { Cookie: cookie } })
+  const decide = (reviewId, body, cookie = daapCookie) => post(`/api/daap/reviews/${reviewId}/decision`, { generalComment: 'QA', observations: [], formatCriteria: matrix(formatCodes, 'SI'), backgroundCriteria: matrix(backgroundCodes, 'BUENO'), ...body }, cookie)
+  const pendingOf = async (projectId) => (await (await expect(await daapGet('/api/daap/dashboard'), 200, 'dashboard')).json()).pendingReviews.find((item) => item.projectId === projectId)
+  // dashboard
+  const pending = await pendingOf(P4.id)
+  assert.ok(pending && pending.assignmentType === 'DAAP' && pending.canSubmit === true && pending.profile.type === 'DOCUMENTO_PRIVADO', 'dashboard: falta el proyecto pendiente del DAAP')
+  // dashboard-forbidden
+  await expect(await daapGet('/api/daap/dashboard', (await login(r1.email)).cookie), 403, 'dashboard-forbidden')
+  // download
+  const downloadPath = `/api/projects/${P4.id}/documents/${P4.documentId}/download`
+  await expect(await daapGet(downloadPath), 200, 'download')
+  const denied = await expect(await daapGet(downloadPath, P1.cookie), 403, 'download-other-student')
+  assert.equal((await denied.json()).code, 'PROJECT_ACCESS_DENIED', 'download-other-student: code')
+  await expect(await daapGet(`/api/projects/${P4.id}/documents/${P4.documentId}/download`, (await login(d2.email)).cookie), 403, 'download-other-daap')
+  // decision-other-daap
+  await expect(await decide(pending.id, { decision: 'APROBADO' }, (await login(d2.email)).cookie), 404, 'decision-other-daap')
+  // reject-needs-observation
+  await expect(await decide(pending.id, { decision: 'OBSERVADO' }), 422, 'reject-needs-observation')
+  // reject
+  await expect(await decide(pending.id, { decision: 'OBSERVADO', observations: ['Falta el marco teórico.'] }), 200, 'reject')
+  assert.equal(await stateOf(P4.id), 'OBSERVADO', 'reject: estado')
+  assert.equal((await bootstrapPrivate(P4)).daapStatus, 'OBSERVADO', 'reject: daapStatus')
+  const rejected = (await noticesOf(P4.id, 'DAAP_OBSERVADO')).filter((row) => row.usuario_id === P4.userId)
+  assert.ok(rejected.length === 1 && /V1/.test(rejected[0].mensaje) && rejected[0].enlace === '/documentos', 'reject: aviso al estudiante')
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.cola_correos_notificacion c JOIN titulacion.notificaciones n ON n.id = c.notificacion_id WHERE n.proyecto_id = $1 AND n.tipo = 'DAAP_OBSERVADO'`, [P4.id])).rows[0].n, 1, 'reject: correo en cola')
+  // resubmit
+  const observed = (await pool.query(`SELECT o.id FROM titulacion.observaciones o JOIN titulacion.revisiones r ON r.id = o.revision_id WHERE r.id = $1`, [pending.id])).rows[0].id
+  await expect(await uploadVersion(P4, [{ id: observed, response: 'Se agregó el marco teórico.' }]), 201, 'resubmit')
+  const rounds4 = (await pool.query(`SELECT rr.numero_ronda, rr.es_daap, rr.cerrada_en, vd.numero_version FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1 ORDER BY rr.numero_ronda`, [P4.documentId])).rows
+  assert.ok(rounds4.length === 2 && rounds4[1].es_daap && !rounds4[1].cerrada_en && rounds4[1].numero_ronda === 2 && rounds4[1].numero_version === 2, 'resubmit: nueva ronda DAAP sobre V2')
+  assert.equal(await stateOf(P4.id), 'PENDIENTE_APROBACION_DAAP', 'resubmit: estado')
+  // approve-criteria
+  const second = await pendingOf(P4.id)
+  assert.ok(second && second.id !== pending.id && second.roundNumber === 2, 'approve-criteria: revisión de la ronda 2')
+  await expect(await decide(second.id, { decision: 'APROBADO', formatCriteria: [{ code: 'TITULO', value: 'NO' }, ...matrix(formatCodes.slice(1), 'SI')] }), 422, 'approve-criteria')
+  // approve
+  await expect(await decide(second.id, { decision: 'APROBADO' }), 200, 'approve')
+  assert.equal(await stateOf(P4.id), 'EN_DOCUMENTO_PRIVADO', 'approve: estado')
+  assert.equal((await bootstrapPrivate(P4)).daapStatus, 'APROBADO', 'approve: daapStatus')
+  const approved = await noticesOf(P4.id, 'DAAP_APROBADO')
+  for (const [label, userId] of [['estudiante', P4.userId], ['tutor', tutor.userId], ['R1', r1.userId], ['R2', r2.userId], ['admin', adminId]]) {
+    const row = approved.find((item) => item.usuario_id === userId)
+    assert.ok(row && /V2/.test(row.mensaje) && /Ya se puede programar la defensa/.test(row.mensaje), `approve: aviso a ${label}`)
+  }
+  assert.ok(!(await pendingOf(P4.id)), 'approve: ya no debe seguir pendiente')
+  // double-decision
+  await expect(await decide(second.id, { decision: 'APROBADO' }), 409, 'double-decision')
+
+  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado y dictamen verificados.')
 } finally {
   await cleanup().catch((error) => { console.error(error); process.exitCode = 1 })
   const leftovers = await pool.query(

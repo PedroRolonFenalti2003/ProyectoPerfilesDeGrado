@@ -61,7 +61,7 @@ type TutorUser = UserBase & {
   registration: null
 }
 type ReviewerUser = UserBase & {
-  role: Extract<RoleCode, 'REVISOR'>
+  role: Extract<RoleCode, 'REVISOR' | 'DAAP'>
   studentId: null
   teacherId: string
   registration: null
@@ -126,7 +126,7 @@ type ReviewerReview = {
   id: string
   roundId: string
   assignmentId: string
-  assignmentType: 'REVISOR_1' | 'REVISOR_2'
+  assignmentType: 'REVISOR_1' | 'REVISOR_2' | 'DAAP'
   projectId: string
   code: string
   title: string
@@ -842,6 +842,9 @@ function LoginView({ onAuthenticated, onPasswordReset }: { onAuthenticated: () =
 }
 
 function projectStatusPresentation(statusCode: string) {
+  if (statusCode === 'PENDIENTE_APROBACION_DAAP') {
+    return { tone: 'pending', label: 'Pendiente de aprobación DAAP', message: 'Tu documento para defensa privada está en espera de la aprobación del DAAP.' }
+  }
   if (statusCode === 'EN_DOCUMENTO_PRIVADO') {
     return { tone: 'approved', label: 'Documento para defensa privada habilitado', message: 'Tu perfil fue aprobado. Ya puedes subir el documento para defensa privada desde Documentos.' }
   }
@@ -1142,6 +1145,7 @@ function reviewerRoleLabel(type: string) {
   if (type === 'TUTOR') return 'Tutor'
   if (type === 'REVISOR_1') return 'Revisor 1'
   if (type === 'REVISOR_2') return 'Revisor 2'
+  if (type === 'DAAP') return 'DAAP'
   return type
 }
 
@@ -1156,7 +1160,7 @@ function ReviewProgress({ reviews }: { reviews: ReviewParticipant[] }) {
   const observed = reviews.some((review) => review.decision === 'OBSERVADO' || review.decision === 'RECHAZADO')
   return <div className={`review-progress ${observed ? 'is-observed' : reviews.length > 0 && missing.length === 0 ? 'is-approved' : 'is-pending'}`}>
     <strong>{observed ? 'Proyecto observado' : reviews.length > 0 && missing.length === 0 ? 'Proyecto aprobado por la ronda' : 'Revisión en curso'}</strong>
-    <div className="review-progress-members">{reviews.map((review) => <span className={`review-progress-member decision-${review.decision.toLowerCase()}`} key={`${review.assignmentType}-${review.reviewer}`}><b>{reviewerRoleLabel(review.assignmentType)}</b> · {reviewerRoleLabel(review.assignmentType) === 'Tutor' ? review.reviewer : review.reviewer} — {reviewDecisionLabel(review.decision)}</span>)}</div>
+    <div className="review-progress-members">{reviews.map((review) => <span className={`review-progress-member decision-${review.decision.toLowerCase()}`} key={`${review.assignmentType}-${review.reviewer}`}><b>{reviewerRoleLabel(review.assignmentType)}</b> · {reviewerRoleLabel(review.assignmentType) === 'Tutor' ? review.reviewer : review.reviewer} — {review.assignmentType === 'DAAP' && review.decision === 'OBSERVADO' ? 'Rechazado' : reviewDecisionLabel(review.decision)}</span>)}</div>
     {missing.length > 0 && <small>Falta: {missing.map((review) => `${reviewerRoleLabel(review.assignmentType)} (${review.reviewer})`).join(', ')}.</small>}
   </div>
 }
@@ -1577,7 +1581,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
   </main>
 }
 
-function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: ReviewerDashboard; onNotificationClick: (notification: AppNotification) => Promise<void>; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
+function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled, mode = 'REVISOR' }: { mode?: 'REVISOR' | 'DAAP'; data: ReviewerDashboard; onNotificationClick: (notification: AppNotification) => Promise<void>; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
   const [view, setView] = useState<'home' | 'pending' | 'completed' | 'defenses'>('home')
   const [defenseType, setDefenseType] = useState<'PRIVATE' | 'PUBLIC'>('PRIVATE')
   const [selectedReview, setSelectedReview] = useState<ReviewerReview | null>(null)
@@ -1589,25 +1593,27 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [message, setMessage] = useState('')
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null)
+  const isDaap = mode === 'DAAP'
+  const homePath = isDaap ? '/daap' : '/revisor'
 
   useEffect(() => {
     if (!navigationTarget) return
     const { destination, projectId } = navigationTarget
     setFocusedProjectId(projectId)
-    if (destination === '/revisor/pendientes' || destination === '/revisor') {
+    if (destination === `${homePath}/pendientes` || destination === homePath) {
       const pending = data.pendingReviews.find((item) => item.projectId === projectId && item.canSubmit)
       const completed = data.completedReviews.some((item) => item.projectId === projectId)
       if (pending) openReview(pending)
       else closeReview()
-      setView(pending ? 'pending' : completed ? 'completed' : destination === '/revisor' ? 'home' : 'pending')
+      setView(pending ? 'pending' : completed ? 'completed' : destination === homePath ? 'home' : 'pending')
       onNavigationHandled()
     }
-    if (destination === '/revisor/completados') {
+    if (destination === (isDaap ? '/daap/revisados' : '/revisor/completados')) {
       closeReview()
       setView('completed')
       onNavigationHandled()
     }
-    if (destination === '/revisor/defensas-privada' || destination === '/revisor/defensas-publica') {
+    if (!isDaap && (destination === '/revisor/defensas-privada' || destination === '/revisor/defensas-publica')) {
       closeReview()
       setDefenseType(destination === '/revisor/defensas-privada' ? 'PRIVATE' : 'PUBLIC')
       setView('defenses')
@@ -1654,8 +1660,8 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
   async function submitDecision(decision: 'APROBADO' | 'OBSERVADO') {
     if (!selectedReview) return
     const observations = observationDrafts.map((item) => item.trim()).filter(Boolean)
-    const isPrivateDefense = selectedReview.profile.type === 'DOCUMENTO_PRIVADO'
-    const isPublicDefense = selectedReview.profile.type === 'DOCUMENTO_PUBLICO'
+    const isPrivateDefense = !isDaap && selectedReview.profile.type === 'DOCUMENTO_PRIVADO'
+    const isPublicDefense = !isDaap && selectedReview.profile.type === 'DOCUMENTO_PUBLICO'
     const selectedFormat = isPrivateDefense || isPublicDefense ? [] : formatCriteria.map(([code]) => ({ code, value: formatRatings[code] ?? '' }))
     const selectedBackground = isPublicDefense ? [] : (isPrivateDefense ? privateDefenseCriteria : backgroundCriteria).map(([code]) => ({ code, value: backgroundRatings[code] ?? '' }))
     if (selectedFormat.some((item) => !item.value) || selectedBackground.some((item) => !item.value) || (isPublicDefense && !publicRatification)) {
@@ -1669,7 +1675,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
     setIsSubmitting(true)
     setMessage('')
     try {
-      const result = await api<{ message: string }>(`/api/reviewer/reviews/${selectedReview.id}/decision`, {
+      const result = await api<{ message: string }>(`/api/${isDaap ? 'daap' : 'reviewer'}/reviews/${selectedReview.id}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision, generalComment: generalComment.trim(), observations, formatCriteria: selectedFormat, backgroundCriteria: selectedBackground, publicRatification }),
@@ -1685,9 +1691,14 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
     }
   }
 
+  function documentHref(review: ReviewerReview) {
+    const query = `version=${review.profile.versionId}`
+    return isDaap ? `/api/projects/${review.projectId}/documents/${review.profile.documentId}/download?${query}` : `/api/reviewer/documents/${review.profile.documentId}/download?${query}`
+  }
+
   function decisionLabel(decision: ReviewerReview['decision']) {
     if (decision === 'APROBADO') return 'Aprobado'
-    if (decision === 'OBSERVADO') return 'Con observaciones'
+    if (decision === 'OBSERVADO') return isDaap ? 'Rechazado' : 'Con observaciones'
     if (decision === 'RECHAZADO') return 'Rechazado'
     return 'Pendiente'
   }
@@ -1695,16 +1706,16 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
   function reviewCard(review: ReviewerReview, showAction = true) {
     const isObserved = review.decision === 'OBSERVADO'
     return <article className={`reviewer-card${focusedProjectId === review.projectId ? ' is-notification-target' : ''}`} id={`reviewer-project-${review.projectId}`} key={review.id}>
-      <div className="reviewer-card-top"><div><span className="tutor-code">{review.code}</span><span className="reviewer-round">Ronda {review.roundNumber} · {review.assignmentType === 'REVISOR_1' ? 'Revisor 1' : 'Revisor 2'}</span></div><span className={`reviewer-decision decision-${review.decision.toLowerCase()}`}>{decisionLabel(review.decision)}</span></div>
+      <div className="reviewer-card-top"><div><span className="tutor-code">{review.code}</span><span className="reviewer-round">Ronda {review.roundNumber} · {reviewerRoleLabel(review.assignmentType)}</span></div><span className={`reviewer-decision decision-${review.decision.toLowerCase()}`}>{decisionLabel(review.decision)}</span></div>
       <h2>{review.title}</h2>
       <p className="tutor-card-description">{review.description}</p>
       <ReviewProgress reviews={review.teamReviews} />
       <div className="tutor-project-meta"><span><Icon name="user" />{review.students}</span><span><Icon name="clipboard" />{review.modality}</span><span><Icon name="check" />{review.phase} · {review.status}</span></div>
       <DefenseScheduleStatus defenses={review.defenses} />
       <ProjectPhaseTimeline inCard phaseCode={review.phaseCode} statusCode={review.statusCode} defenses={review.defenses} />
-      <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small><a className="document-download reviewer-document-link" href={`/api/reviewer/documents/${review.profile.documentId}/download?version=${review.profile.versionId}`}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
+      <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small><a className="document-download reviewer-document-link" href={documentHref(review)}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
       {review.decision !== 'PENDIENTE' && <div className={isObserved ? 'reviewer-result is-observed' : 'reviewer-result'}><strong>{isObserved ? `${review.observations.length} observación${review.observations.length === 1 ? '' : 'es'} registrada${review.observations.length === 1 ? '' : 's'}` : 'Dictamen emitido sin observaciones'}</strong>{review.generalComment && <p>{review.generalComment}</p>}</div>}
-      {showAction && review.canSubmit && <div className="tutor-actions"><button className="primary-button" onClick={() => openReview(review)} type="button"><Icon name="clipboard" />{review.profile.type === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : review.profile.type === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Revisar perfil'}</button></div>}
+      {showAction && review.canSubmit && <div className="tutor-actions"><button className="primary-button" onClick={() => openReview(review)} type="button"><Icon name="clipboard" />{isDaap ? 'Revisar documento privado' : review.profile.type === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : review.profile.type === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Revisar perfil'}</button></div>}
     </article>
   }
 
@@ -1722,17 +1733,18 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
   const scheduleProjects = data.defenseProjects.filter((project) => defenseType === 'PRIVATE' ? project.defenses.private.available : project.defenses.public.available)
   const reviewedProjectIds = new Set(defenseReviews.map((review) => review.projectId))
   const scheduleOnlyProjects = scheduleProjects.filter((project) => !reviewedProjectIds.has(project.projectId))
+  const isPrivateForm = !isDaap && selectedReview?.profile.type === 'DOCUMENTO_PRIVADO'
   const heading = selectedReview ? 'Emitir dictamen' : view === 'home' ? 'Inicio' : view === 'pending' ? 'Revisiones pendientes' : view === 'completed' ? 'Proyectos revisados' : view === 'defenses' ? 'Defensas' : 'Notificaciones'
 
   return <main className="student-page reviewer-page">
     <PortalSidebar className="reviewer-sidebar">
       <div>
         <PortalBrand />
-        <nav aria-label="Navegación del revisor" className="student-nav">
+        <nav aria-label={isDaap ? 'Navegación del DAAP' : 'Navegación del revisor'} className="student-nav">
           <button className={!selectedReview && view === 'home' ? 'is-active' : ''} onClick={() => { closeReview(); setView('home') }} type="button"><Icon name="dashboard" /><span>Inicio</span></button>
           <button className={!selectedReview && view === 'pending' ? 'is-active' : ''} onClick={() => { closeReview(); setView('pending') }} type="button"><Icon name="clipboard" /><span>Por revisar</span>{data.summary.pending > 0 && <b className="nav-count">{data.summary.pending}</b>}</button>
           <button className={!selectedReview && view === 'completed' ? 'is-active' : ''} onClick={() => { closeReview(); setView('completed') }} type="button"><Icon name="check" /><span>Proyectos revisados</span></button>
-          <button className={!selectedReview && view === 'defenses' ? 'is-active' : ''} onClick={() => { closeReview(); setView('defenses') }} type="button"><Icon name="file" /><span>Defensas</span></button>
+          {!isDaap && <button className={!selectedReview && view === 'defenses' ? 'is-active' : ''} onClick={() => { closeReview(); setView('defenses') }} type="button"><Icon name="file" /><span>Defensas</span></button>}
         </nav>
       </div>
       <div className="sidebar-bottom"><button className="logout-button" onClick={() => void onLogout()} type="button"><Icon name="exit" />Cerrar sesión</button></div>
@@ -1748,9 +1760,9 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
           <button className="text-button reviewer-back" onClick={closeReview} type="button">← Volver a revisiones pendientes</button>
           <div className="reviewer-workspace-heading"><div><span className="tutor-code">{selectedReview.code}</span><h2>{selectedReview.title}</h2><p>{selectedReview.description}</p></div><span className="reviewer-decision decision-pendiente">Ronda {selectedReview.roundNumber}</span></div>
           <section className="reviewer-project-context"><div><small>Estudiante(s)</small><strong>{selectedReview.students}</strong><span>{selectedReview.registrations}</span></div><div><small>Objetivo general</small><p>{selectedReview.generalObjective}</p></div><div><small>Revisión habilitada</small><strong>{formatDate(selectedReview.requestedAt)}</strong></div></section>
-          <section className="reviewer-document-panel"><div><Icon name="file" /><div><small>Documento para revisar</small><strong>{selectedReview.profile.filename}</strong><span>Versión {selectedReview.profile.version} subida el {formatDate(selectedReview.profile.uploadedAt)}</span></div></div><a className="primary-button" href={`/api/reviewer/documents/${selectedReview.profile.documentId}/download?version=${selectedReview.profile.versionId}`}><Icon name="download" />Descargar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</a></section>
-          <section className="reviewer-form-card review-matrix-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>{selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? 'Formulario 3' : 'Formulario 2'}</p><h2>{selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? 'Revisión antes de defensa privada' : 'Formato, forma y fondo'}</h2></div></div>{selectedReview.profile.type !== 'DOCUMENTO_PRIVADO' && <section className="review-matrix"><h3>Formato y forma <b>*</b></h3>{formatCriteria.map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['SI', 'NO'] as const).map((value) => <label key={value}><input checked={formatRatings[code] === value} disabled={isSubmitting} name={`format-${code}`} onChange={() => setFormatRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value === 'SI' ? 'Sí' : 'No'}</label>)}</div></div>)}</section>}<section className="review-matrix"><h3>Observaciones de fondo <b>*</b></h3>{(selectedReview.profile.type === 'DOCUMENTO_PRIVADO' ? privateDefenseCriteria : backgroundCriteria).map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['MALO', 'REGULAR', 'BUENO'] as const).map((value) => <label key={value}><input checked={backgroundRatings[code] === value} disabled={isSubmitting} name={`background-${code}`} onChange={() => setBackgroundRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value[0]}{value.slice(1).toLowerCase()}</label>)}</div></div>)}</section></section>
-          <section className="reviewer-form-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><h2>Dictamen</h2></div></div><p>Tu dictamen no podrá modificarse después de guardarlo. La ronda se cerrará cuando ambos revisores hayan respondido.</p><label className="form-field"><span>Comentario general</span><textarea disabled={isSubmitting} onChange={(event) => setGeneralComment(event.target.value)} rows={3} value={generalComment} /></label><div className="reviewer-observations"><div><strong>Observaciones puntuales</strong><small>Son obligatorias solo si devuelves el documento.</small></div>{observationDrafts.map((observation, index) => <div className="reviewer-observation-row" key={index}><span>{index + 1}</span><textarea aria-label={`Observación ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObservation(index, event.target.value)} rows={2} value={observation} />{observationDrafts.length > 1 && <button aria-label={`Eliminar observación ${index + 1}`} className="icon-button" disabled={isSubmitting} onClick={() => removeObservation(index)} type="button"><Icon name="trash" /></button>}</div>)}<button className="text-button" disabled={isSubmitting || observationDrafts.length >= 20} onClick={() => setObservationDrafts((current) => [...current, ''])} type="button"><Icon name="plus" />Añadir observación</button></div><div className="reviewer-decision-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => void submitDecision('APROBADO')} type="button"><Icon name="check" />Aprobar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</button><button className="primary-button reviewer-observe-button" disabled={isSubmitting} onClick={() => void submitDecision('OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : 'Devolver con observaciones'} <Icon name="arrow" /></button></div></section>
+          <section className="reviewer-document-panel"><div><Icon name="file" /><div><small>Documento para revisar</small><strong>{selectedReview.profile.filename}</strong><span>Versión {selectedReview.profile.version} subida el {formatDate(selectedReview.profile.uploadedAt)}</span></div></div><a className="primary-button" href={documentHref(selectedReview)}><Icon name="download" />Descargar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</a></section>
+          <section className="reviewer-form-card review-matrix-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>{isPrivateForm ? 'Formulario 3' : 'Formulario 2'}</p><h2>{isPrivateForm ? 'Revisión antes de defensa privada' : 'Formato, forma y fondo'}</h2></div></div>{!isPrivateForm && <section className="review-matrix"><h3>Formato y forma <b>*</b></h3>{formatCriteria.map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['SI', 'NO'] as const).map((value) => <label key={value}><input checked={formatRatings[code] === value} disabled={isSubmitting} name={`format-${code}`} onChange={() => setFormatRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value === 'SI' ? 'Sí' : 'No'}</label>)}</div></div>)}</section>}<section className="review-matrix"><h3>Observaciones de fondo <b>*</b></h3>{(isPrivateForm ? privateDefenseCriteria : backgroundCriteria).map(([code, label]) => <div className="matrix-row" key={code}><span>{label}</span><div>{(['MALO', 'REGULAR', 'BUENO'] as const).map((value) => <label key={value}><input checked={backgroundRatings[code] === value} disabled={isSubmitting} name={`background-${code}`} onChange={() => setBackgroundRatings((current) => ({ ...current, [code]: value }))} type="radio" value={value} />{value[0]}{value.slice(1).toLowerCase()}</label>)}</div></div>)}</section></section>
+          <section className="reviewer-form-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><h2>Dictamen</h2></div></div><p>{isDaap ? 'Tu dictamen cierra la ronda y no podrá modificarse después de guardarlo.' : 'Tu dictamen no podrá modificarse después de guardarlo. La ronda se cerrará cuando ambos revisores hayan respondido.'}</p><label className="form-field"><span>Comentario general</span><textarea disabled={isSubmitting} onChange={(event) => setGeneralComment(event.target.value)} rows={3} value={generalComment} /></label><div className="reviewer-observations"><div><strong>Observaciones puntuales</strong><small>{isDaap ? 'Son obligatorias solo si rechazas el documento.' : 'Son obligatorias solo si devuelves el documento.'}</small></div>{observationDrafts.map((observation, index) => <div className="reviewer-observation-row" key={index}><span>{index + 1}</span><textarea aria-label={`Observación ${index + 1}`} disabled={isSubmitting} onChange={(event) => updateObservation(index, event.target.value)} rows={2} value={observation} />{observationDrafts.length > 1 && <button aria-label={`Eliminar observación ${index + 1}`} className="icon-button" disabled={isSubmitting} onClick={() => removeObservation(index)} type="button"><Icon name="trash" /></button>}</div>)}<button className="text-button" disabled={isSubmitting || observationDrafts.length >= 20} onClick={() => setObservationDrafts((current) => [...current, ''])} type="button"><Icon name="plus" />Añadir observación</button></div><div className="reviewer-decision-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => void submitDecision('APROBADO')} type="button"><Icon name="check" />Aprobar {reviewDocumentLabel(selectedReview.profile.type).toLowerCase()}</button><button className="primary-button reviewer-observe-button" disabled={isSubmitting} onClick={() => void submitDecision('OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : isDaap ? 'Rechazar' : 'Devolver con observaciones'} <Icon name="arrow" /></button></div></section>
         </section>}
 
         {selectedReview?.profile.type === 'DOCUMENTO_PUBLICO' && <section className="reviewer-form-card public-defense-ratification"><div className="admin-operation-heading"><Icon name="clipboard" /><div><p>Formulario 4</p><h2>Ratificación para defensa pública</h2></div></div><p>Habiéndose verificado las correcciones sugeridas en la defensa privada, indica si el postulante está facultado para ingresar a defensa pública.</p><div className="review-matrix"><h3>Ratificación <b>*</b></h3><div className="matrix-row"><span>Dictamen</span><div>{(['SI', 'NO', 'PARCIALMENTE'] as const).map((value) => <label key={value}><input checked={publicRatification === value} disabled={isSubmitting} name="reviewer-public-ratification" onChange={() => setPublicRatification(value)} type="radio" />{value === 'SI' ? 'Sí' : value === 'NO' ? 'No' : 'Parcialmente'}</label>)}</div></div></div><label className="form-field"><span>Observación de devolución</span><textarea disabled={isSubmitting} onChange={(event) => updateObservation(0, event.target.value)} placeholder="Obligatoria si marcas No o Parcialmente." rows={3} value={observationDrafts[0] ?? ''} /></label><button className="primary-button" disabled={isSubmitting} onClick={() => void submitDecision(publicRatification === 'SI' ? 'APROBADO' : 'OBSERVADO')} type="button">{isSubmitting ? 'Guardando…' : 'Guardar ratificación'} <Icon name="arrow" /></button></section>}
@@ -2817,8 +2829,8 @@ function App() {
       updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
       return
     }
-    if (session.user.role === 'REVISOR') {
-      const [dashboard, notificationData] = await Promise.all([api<ReviewerDashboard>('/api/reviewer/dashboard'), notificationsRequest])
+    if (session.user.role === 'REVISOR' || session.user.role === 'DAAP') {
+      const [dashboard, notificationData] = await Promise.all([api<ReviewerDashboard>(session.user.role === 'DAAP' ? '/api/daap/dashboard' : '/api/reviewer/dashboard'), notificationsRequest])
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
@@ -2963,7 +2975,7 @@ function App() {
   if (isLoading) content = <main className="app-loading">Cargando…</main>
   else if (!data && connectionError) content = <main className="app-loading"><div role="status"><p>{connectionError}</p><button className="primary-button" onClick={() => void loadPortal().catch(portalError)} type="button">Reintentar conexión</button></div></main>
   else if (!data || isPasswordResetFlow) content = <LoginView onAuthenticated={loadPortal} onPasswordReset={() => { setData(null); setNotifications([]); setIsPasswordResetFlow(false) }} />
-  else if ('pendingReviews' in data) content = <ReviewerPortal data={data} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
+  else if ('pendingReviews' in data) content = <ReviewerPortal mode={data.user.role === 'DAAP' ? 'DAAP' : 'REVISOR'} data={data} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else if ('summary' in data) content = <AdminPortal data={data} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else if ('invitations' in data) content = <TutorPortal data={data} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else content = view === 'home'

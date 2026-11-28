@@ -303,8 +303,79 @@ async function requireAdministrator(request, response, next) {
   }
 }
 
+// Acceso de lectura a un proyecto según el rol activo: Administración (y Secretaría) a todos; el resto, solo a lo suyo.
+async function projectAccess(databaseClient, session, projectId) {
+  if (!isUuid(projectId)) return false
+  const role = session.rol_codigo
+  let result
+  if (role === 'ADMINISTRADOR' || role === 'SECRETARIA') {
+    result = await databaseClient.query(`SELECT 1 FROM titulacion.proyectos WHERE id = $1`, [projectId])
+  } else if (role === 'ESTUDIANTE') {
+    if (!session.estudiante_id) return false
+    result = await databaseClient.query(`SELECT 1 FROM titulacion.proyecto_estudiantes WHERE proyecto_id = $1 AND estudiante_id = $2 AND activo`, [projectId, session.estudiante_id])
+  } else {
+    const types = { TUTOR: ['TUTOR'], REVISOR: ['REVISOR_1', 'REVISOR_2'], DAAP: ['DAAP'] }[role]
+    if (!types || !session.docente_id) return false
+    result = await databaseClient.query(
+      `SELECT 1 FROM titulacion.asignaciones_proyecto
+       WHERE proyecto_id = $1 AND docente_id = $2 AND tipo = ANY($3::titulacion.tipo_asignacion[]) AND activo AND fecha_fin IS NULL`,
+      [projectId, session.docente_id, types],
+    )
+  }
+  return result.rowCount > 0
+}
+
+async function requireProjectAccess(request, response, next) {
+  try {
+    const session = await sessionFromRequest(request, response)
+    if (!session) return response.status(401).json({ message: 'Tu sesión no está activa. Inicia sesión nuevamente.' })
+    if (!await projectAccess(pool, session, request.params.projectId)) {
+      return response.status(403).json({ code: 'PROJECT_ACCESS_DENIED', message: 'No tienes acceso a este proyecto.' })
+    }
+    request.session = session
+    return next()
+  } catch (error) {
+    return next(error)
+  }
+}
+
 function text(value) {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+// Cuerpo del dictamen del perfil, compartido por revisor y DAAP.
+function reviewDecisionBody(body) {
+  return {
+    decision: text(body?.decision).toUpperCase(),
+    generalComment: text(body?.generalComment),
+    observations: Array.isArray(body?.observations) ? body.observations.map(text).filter(Boolean).slice(0, 20) : [],
+    formatCriteria: reviewMatrix(body?.formatCriteria, reviewFormatCriteria, ['SI', 'NO']),
+    backgroundCriteria: reviewMatrix(body?.backgroundCriteria, reviewBackgroundCriteria, ['MALO', 'REGULAR', 'BUENO']),
+  }
+}
+
+function reviewDecisionError(reviewId, { decision, observations }) {
+  if (!isUuid(reviewId) || !['APROBADO', 'OBSERVADO'].includes(decision)) return 'Selecciona un dictamen válido para la revisión.'
+  if (decision === 'OBSERVADO' && observations.length === 0) return 'Registra al menos una observación antes de devolver el perfil.'
+  if (decision === 'APROBADO' && observations.length > 0) return 'Para aprobar el perfil elimina las observaciones o selecciona devolver con observaciones.'
+  return null
+}
+
+// Las observaciones respondidas por el estudiante en esa versión se cierran cuando la ronda la aprueba.
+async function closeRespondedObservations(databaseClient, { roundId, userId }) {
+  const closed = await databaseClient.query(
+    `UPDATE titulacion.observaciones o
+     SET estado = 'CERRADA',
+         cerrada_por_usuario_id = $1,
+         cerrada_en = now()
+     WHERE o.version_documento_respuesta_id = (
+       SELECT version_documento_id FROM titulacion.rondas_revision WHERE id = $2
+     )
+       AND o.estado = 'RESPONDIDA'
+     RETURNING o.id`,
+    [userId, roundId],
+  )
+  return closed.rowCount
 }
 
 function reviewMatrix(value, expectedCodes, allowedValues) {
@@ -5191,7 +5262,8 @@ app.get('/api/tutor/documents/:documentId/download', requireTutor, async (reques
   }
 })
 
-app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, next) => {
+// Mismo tablero para revisores y DAAP; el DAAP no tiene defensas que mostrar.
+const reviewerDashboard = (assignmentTypes) => async (request, response, next) => {
   try {
     const { session } = request
     const reviews = await pool.query(
@@ -5260,9 +5332,9 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
          JOIN titulacion.usuarios teammate_user ON teammate_user.id = teammate_teacher.usuario_id
          WHERE teammate_review.ronda_revision_id = rr.id
        ) team ON true
-       WHERE a.docente_id = $1 AND a.tipo IN ('REVISOR_1', 'REVISOR_2')
+       WHERE a.docente_id = $1 AND a.tipo = ANY($2::titulacion.tipo_asignacion[])
        ORDER BY (r.decision = 'PENDIENTE') DESC, rr.fecha_solicitud DESC`,
-      [session.docente_id],
+      [session.docente_id, assignmentTypes],
     )
     const [notifications, unread] = await Promise.all([
       pool.query(
@@ -5281,7 +5353,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
       ),
     ])
 
-    const defenseProjects = await pool.query(
+    const defenseProjects = assignmentTypes.includes('DAAP') ? { rows: [] } : await pool.query(
       `SELECT DISTINCT ON (p.id)
               p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo,
               f.codigo AS fase_codigo, f.nombre AS fase_nombre,
@@ -5386,30 +5458,22 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
   } catch (error) {
     return next(error)
   }
-})
+}
+app.get('/api/reviewer/dashboard', requireReviewer, reviewerDashboard(['REVISOR_1', 'REVISOR_2']))
+app.get('/api/daap/dashboard', requireDaap, reviewerDashboard(['DAAP']))
 
 app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (request, response, next) => {
   let databaseClient = null
   try {
     const reviewId = request.params.reviewId
-    const decision = text(request.body?.decision).toUpperCase()
-    const generalComment = text(request.body?.generalComment)
-    const observations = Array.isArray(request.body?.observations)
-      ? request.body.observations.map(text).filter(Boolean).slice(0, 20)
-      : []
-    const profileFormatCriteria = reviewMatrix(request.body?.formatCriteria, reviewFormatCriteria, ['SI', 'NO'])
-    const profileBackgroundCriteria = reviewMatrix(request.body?.backgroundCriteria, reviewBackgroundCriteria, ['MALO', 'REGULAR', 'BUENO'])
+    const input = reviewDecisionBody(request.body)
+    const { decision, generalComment, observations } = input
+    const profileFormatCriteria = input.formatCriteria
+    const profileBackgroundCriteria = input.backgroundCriteria
     const privateBackgroundCriteria = reviewMatrix(request.body?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])
     const publicRatification = text(request.body?.publicRatification).toUpperCase()
-    if (!isUuid(reviewId) || !['APROBADO', 'OBSERVADO'].includes(decision)) {
-      return response.status(422).json({ message: 'Selecciona un dictamen válido para la revisión.' })
-    }
-    if (decision === 'OBSERVADO' && observations.length === 0) {
-      return response.status(422).json({ message: 'Registra al menos una observación antes de devolver el perfil.' })
-    }
-    if (decision === 'APROBADO' && observations.length > 0) {
-      return response.status(422).json({ message: 'Para aprobar el perfil elimina las observaciones o selecciona devolver con observaciones.' })
-    }
+    const inputError = reviewDecisionError(reviewId, input)
+    if (inputError) return response.status(422).json({ message: inputError })
     databaseClient = await pool.connect()
     await databaseClient.query('BEGIN')
     const selected = await databaseClient.query(
@@ -5515,19 +5579,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
         [review.round_id],
       )
       if (!hasObservations) {
-        const closed = await databaseClient.query(
-          `UPDATE titulacion.observaciones o
-           SET estado = 'CERRADA',
-               cerrada_por_usuario_id = $1,
-               cerrada_en = now()
-           WHERE o.version_documento_respuesta_id = (
-             SELECT version_documento_id FROM titulacion.rondas_revision WHERE id = $2
-           )
-             AND o.estado = 'RESPONDIDA'
-           RETURNING o.id`,
-          [request.session.usuario_id, review.round_id],
-        )
-        closedObservations = closed.rowCount
+        closedObservations = await closeRespondedObservations(databaseClient, { roundId: review.round_id, userId: request.session.usuario_id })
       }
       await recordProjectStatus(databaseClient, {
         projectId: review.project_id,
@@ -5641,6 +5693,167 @@ app.get('/api/reviewer/documents/:documentId/download', requireReviewer, async (
     )
     const version = result.rows[0]
     if (!version) return response.status(404).json({ message: 'El archivo no está disponible para tus revisiones asignadas.' })
+    if (!await sendStoredDocument(response, version)) return response.status(404).json({ message: 'El archivo no está disponible en el almacenamiento.' })
+    return undefined
+  } catch (error) {
+    return next(error)
+  }
+})
+
+// Dictamen del DAAP sobre el documento de defensa privada: usa el formulario del perfil (formato y fondo).
+app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, response, next) => {
+  let databaseClient = null
+  try {
+    const { reviewId } = request.params
+    const input = reviewDecisionBody(request.body)
+    const { decision, generalComment, observations, formatCriteria, backgroundCriteria } = input
+    const inputError = reviewDecisionError(reviewId, input)
+    if (inputError) return response.status(422).json({ message: inputError })
+    if (!formatCriteria || !backgroundCriteria) {
+      return response.status(422).json({ message: 'Completa todos los criterios requeridos antes de emitir el dictamen.' })
+    }
+    if (decision === 'APROBADO' && (formatCriteria.some((item) => item.value !== 'SI') || backgroundCriteria.some((item) => item.value !== 'BUENO'))) {
+      return response.status(422).json({ message: 'Para aprobar sin observaciones, todos los criterios deben cumplir la guía.' })
+    }
+    databaseClient = await pool.connect()
+    await databaseClient.query('BEGIN')
+    const selected = await databaseClient.query(
+      `SELECT r.id AS review_id, r.decision AS current_decision,
+              rr.id AS round_id, rr.numero_ronda, rr.cerrada_en, version.numero_version,
+              p.id AS project_id, p.codigo_seguimiento, p.estado_actual_id, p.fase_actual_id,
+              ep.codigo AS estado_codigo
+       FROM titulacion.revisiones r
+       JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id
+       JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id AND rr.es_daap
+       JOIN titulacion.versiones_documento version ON version.id = rr.version_documento_id
+       JOIN titulacion.documentos document ON document.id = version.documento_id
+       JOIN titulacion.proyectos p ON p.id = document.proyecto_id
+       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+       WHERE r.id = $1
+         AND a.docente_id = $2
+         AND a.tipo = 'DAAP'
+         AND a.activo AND a.fecha_fin IS NULL
+       FOR UPDATE OF r, rr, a, p`,
+      [reviewId, request.session.docente_id],
+    )
+    const review = selected.rows[0]
+    if (!review) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(404).json({ message: 'La revisión no está disponible para tu cuenta.' })
+    }
+    if (review.cerrada_en || review.estado_codigo === 'ANULADO' || review.estado_codigo === 'FINALIZADO') {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ message: 'La ronda de revisión ya está cerrada.' })
+    }
+    if (review.current_decision !== 'PENDIENTE') {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ message: 'Ya emitiste un dictamen para esta revisión.' })
+    }
+    const approved = decision === 'APROBADO'
+    const catalog = await databaseClient.query(
+      `SELECT (SELECT id FROM titulacion.estados_proyecto WHERE codigo = $1) AS state_id,
+              (SELECT id FROM titulacion.fases WHERE codigo = 'DOCUMENTO_PRIVADO' AND activa) AS phase_id`,
+      [approved ? 'EN_DOCUMENTO_PRIVADO' : 'OBSERVADO'],
+    )
+    if (!catalog.rows[0].state_id || !catalog.rows[0].phase_id) throw new Error('Faltan catálogos para cerrar la ronda del DAAP.')
+
+    await databaseClient.query(
+      `UPDATE titulacion.revisiones
+       SET decision = $2, comentario_general = $3, criterios_formato = $4::jsonb,
+           criterios_fondo = $5::jsonb, decidida_en = now()
+       WHERE id = $1`,
+      [review.review_id, decision, generalComment || null, JSON.stringify(formatCriteria), JSON.stringify(backgroundCriteria)],
+    )
+    for (const [index, detail] of (approved ? [] : observations).entries()) {
+      await databaseClient.query(
+        `INSERT INTO titulacion.observaciones (revision_id, numero, detalle) VALUES ($1, $2, $3)`,
+        [review.review_id, index + 1, detail],
+      )
+    }
+    await databaseClient.query(
+      `UPDATE titulacion.notificaciones
+       SET leida_en = COALESCE(leida_en, now())
+       WHERE usuario_id = $1 AND proyecto_id = $2
+         AND tipo IN ('DAAP_REVISION_ASIGNADA', 'DAAP_REVISION_REASIGNADA')
+         AND leida_en IS NULL`,
+      [request.session.usuario_id, review.project_id],
+    )
+    await databaseClient.query(`UPDATE titulacion.rondas_revision SET cerrada_en = now() WHERE id = $1`, [review.round_id])
+    const closedObservations = approved
+      ? await closeRespondedObservations(databaseClient, { roundId: review.round_id, userId: request.session.usuario_id })
+      : 0
+    await recordProjectStatus(databaseClient, {
+      projectId: review.project_id,
+      previousStateId: review.estado_actual_id,
+      nextStateId: catalog.rows[0].state_id,
+      previousPhaseId: review.fase_actual_id,
+      nextPhaseId: catalog.rows[0].phase_id,
+      userId: request.session.usuario_id,
+      reason: approved
+        ? `Documento para defensa privada V${review.numero_version} aprobado por el DAAP.`
+        : `Documento para defensa privada V${review.numero_version} rechazado por el DAAP.`,
+    })
+    if (approved) {
+      await notifyProjectParticipants(databaseClient, {
+        projectId: review.project_id,
+        audiences: ['STUDENT', 'TUTOR', 'REVIEWERS', 'ADMINS'],
+        type: 'DAAP_APROBADO',
+        title: 'Documento privado aprobado por el DAAP',
+        message: `El DAAP aprobó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Ya se puede programar la defensa.`,
+        links: { STUDENT: '/documentos', TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
+      })
+    } else {
+      await notifyProjectParticipants(databaseClient, {
+        projectId: review.project_id,
+        audiences: ['STUDENT'],
+        type: 'DAAP_OBSERVADO',
+        title: 'Documento privado rechazado por el DAAP',
+        message: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.`,
+        links: { STUDENT: '/documentos' },
+        emailStudent: true,
+      })
+    }
+    await recordAudit(databaseClient, request.session, {
+      projectId: review.project_id,
+      action: 'EMITIR_DICTAMEN_DAAP',
+      entity: 'revisiones',
+      entityId: review.review_id,
+      detail: { decision, observationCount: observations.length, closedObservations },
+    })
+    await databaseClient.query('COMMIT')
+    return response.json({
+      message: approved
+        ? 'Documento aprobado. Ya se puede programar la defensa privada.'
+        : 'Documento rechazado. El estudiante recibió tus observaciones y deberá subir una versión corregida.',
+    })
+  } catch (error) {
+    if (databaseClient) await databaseClient.query('ROLLBACK').catch(() => undefined)
+    return next(error)
+  } finally {
+    databaseClient?.release()
+  }
+})
+
+// Descarga común para cualquier rol con acceso al proyecto (ver projectAccess).
+app.get('/api/projects/:projectId/documents/:documentId/download', requireProjectAccess, async (request, response, next) => {
+  try {
+    const { projectId, documentId } = request.params
+    const versionId = text(request.query.version)
+    if (!isUuid(documentId) || (versionId && !isUuid(versionId))) {
+      return response.status(400).json({ message: 'El documento solicitado no es válido.' })
+    }
+    const result = await pool.query(
+      `SELECT d.proyecto_id, vd.nombre_archivo, vd.ruta_archivo, vd.mime_type, vd.contenido_archivo
+       FROM titulacion.documentos d
+       JOIN titulacion.versiones_documento vd ON vd.documento_id = d.id
+       WHERE d.id = $2 AND d.proyecto_id = $1 AND d.activo
+         AND ($3::uuid IS NULL OR vd.id = $3::uuid)
+       ORDER BY vd.numero_version DESC
+       LIMIT 1`,
+      [projectId, documentId, versionId || null],
+    )
+    const version = result.rows[0]
+    if (!version) return response.status(404).json({ message: 'El archivo no está disponible para este proyecto.' })
     if (!await sendStoredDocument(response, version)) return response.status(404).json({ message: 'El archivo no está disponible en el almacenamiento.' })
     return undefined
   } catch (error) {
