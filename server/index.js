@@ -28,7 +28,8 @@ const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY?.trim()
 const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:soporte.titulacion@univalle.edu'
 // Programa académico del Formulario 1 según el código interno de la carrera.
 const programByCareerCode = { SIS: 'Ingenieria de Sistemas Informaticos', INF: 'Tecnico Superior en Desarrollo de Video Juegos' }
-const supportedRoles = ['ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR']
+const supportedRoles = ['ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP']
+const teacherRoleCodes = ['TUTOR', 'REVISOR', 'DAAP']
 const reviewFormatCriteria = ['TITULO', 'INDICE', 'ORDEN_GUIA', 'FORMATO', 'NUMERO_HOJAS', 'ETAPAS_INVESTIGACION', 'CRONOGRAMA', 'CITAS', 'REFERENCIAS', 'REDACCION']
 const reviewBackgroundCriteria = ['PROBLEMA', 'JUSTIFICACION', 'FUENTES', 'ANALISIS_LITERATURA', 'PERSPECTIVA_TEORICA', 'VINCULO_TEORIA', 'VIABILIDAD_OBJETIVOS', 'COHERENCIA_OBJETIVOS', 'METODOLOGIA_PERTINENTE', 'METODOLOGIA_RESPONDE']
 const privateDefenseCriteria = ['FUENTES_ACTUALIZADAS', 'ANALISIS_LITERATURA', 'METODOLOGIA', 'RESULTADOS_OBJETIVOS', 'CONCLUSIONES_OBJETIVOS']
@@ -147,6 +148,7 @@ function notificationRole(row) {
   if (link.startsWith('/tutor')) return 'TUTOR'
   if (link.startsWith('/revisor') || link.startsWith('/reviewer')) return 'REVISOR'
   if (link.startsWith('/admin')) return 'ADMINISTRADOR'
+  if (link.startsWith('/daap')) return 'DAAP'
   return 'ESTUDIANTE'
 }
 
@@ -185,12 +187,12 @@ async function sessionFromRequest(request, response) {
        c.codigo AS carrera_codigo,
        COALESCE((
          SELECT array_agg(available_role.codigo ORDER BY CASE available_role.codigo
-           WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END)
+           WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END)
          FROM titulacion.usuario_roles available_user_role
          JOIN titulacion.roles available_role ON available_role.id = available_user_role.rol_id AND available_role.activo
          WHERE available_user_role.usuario_id = u.id
            AND available_user_role.activo
-           AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR')
+           AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
        ), ARRAY[r.codigo]) AS roles
      FROM titulacion.sesiones_usuario s
      JOIN titulacion.usuarios u ON u.id = s.usuario_id AND u.activo
@@ -259,6 +261,20 @@ async function requireTutor(request, response, next) {
   }
 }
 
+async function requireDaap(request, response, next) {
+  try {
+    const session = await sessionFromRequest(request, response)
+    if (!session) return response.status(401).json({ message: 'Tu sesión no está activa. Inicia sesión nuevamente.' })
+    if (session.rol_codigo !== 'DAAP' || !session.docente_id) {
+      return response.status(403).json({ message: 'Esta vista está disponible únicamente para el DAAP.' })
+    }
+    request.session = session
+    return next()
+  } catch (error) {
+    return next(error)
+  }
+}
+
 async function requireReviewer(request, response, next) {
   try {
     const session = await sessionFromRequest(request, response)
@@ -307,7 +323,7 @@ function normalizedRoles(value) {
 }
 
 function hasIncompatibleRoleCombination(roles) {
-  return roles.includes('ESTUDIANTE') && roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
+  return roles.includes('ESTUDIANTE') && roles.some((role) => teacherRoleCodes.includes(role))
 }
 
 function isEmail(value) {
@@ -323,7 +339,7 @@ function accountKind(email) {
 function staffDomainMessage(email, roles) {
   const kind = accountKind(email)
   if (roles.includes('ESTUDIANTE')) return kind === 'ESTUDIANTE' ? null : 'El correo de un estudiante debe terminar en @est.univalle.edu.'
-  return kind === 'DOCENTE' ? null : 'El correo de Tutor, Revisor o Administrador debe terminar en @univalle.edu.'
+  return kind === 'DOCENTE' ? null : 'El correo de Tutor, Revisor, DAAP o Administrador debe terminar en @univalle.edu.'
 }
 
 export function initializeServerless() {
@@ -493,6 +509,7 @@ async function ensureRegistrationSchema() {
       AND EXISTS (SELECT 1 FROM titulacion.email_confirmation_tokens t WHERE t.usuario_id = u.id)
   `)
   await pool.query(await readFile(new URL('../database/20261023_pwa_sessions.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../database/20261128_daap.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261027_retirar_rol_director_carrera.sql', import.meta.url), 'utf8'))
 }
 
@@ -2028,12 +2045,12 @@ app.post('/api/auth/login', async (request, response, next) => {
          c.nombre AS carrera_nombre,
          COALESCE((
            SELECT array_agg(available_role.codigo ORDER BY CASE available_role.codigo
-             WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END)
+             WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END)
            FROM titulacion.usuario_roles available_user_role
            JOIN titulacion.roles available_role ON available_role.id = available_user_role.rol_id AND available_role.activo
            WHERE available_user_role.usuario_id = u.id
              AND available_user_role.activo
-             AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR')
+             AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
          ), ARRAY[r.codigo]) AS roles
        FROM titulacion.usuarios u
        JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
@@ -2047,9 +2064,10 @@ app.post('/api/auth/login', async (request, response, next) => {
            (r.codigo = 'ESTUDIANTE' AND e.id IS NOT NULL)
            OR (r.codigo = 'TUTOR' AND d.id IS NOT NULL)
            OR (r.codigo = 'REVISOR' AND d.id IS NOT NULL)
+           OR (r.codigo = 'DAAP' AND d.id IS NOT NULL)
            OR r.codigo = 'ADMINISTRADOR'
          )
-       ORDER BY CASE r.codigo WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END
+       ORDER BY CASE r.codigo WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END
        LIMIT 1`,
       [identifier],
     )
@@ -2112,7 +2130,7 @@ app.post('/api/auth/active-role', requireSession, async (request, response, next
          AND r.codigo = $2
          AND (
            (r.codigo = 'ESTUDIANTE' AND e.id IS NOT NULL)
-           OR (r.codigo IN ('TUTOR', 'REVISOR') AND d.id IS NOT NULL)
+           OR (r.codigo IN ('TUTOR', 'REVISOR', 'DAAP') AND d.id IS NOT NULL)
            OR r.codigo = 'ADMINISTRADOR'
          )
        LIMIT 1`,
@@ -2341,7 +2359,7 @@ app.post('/api/push/test', requireSession, async (request, response, next) => {
     if (recent.rowCount) { await client.query('ROLLBACK'); return response.status(429).json({ message: 'Espera un minuto antes de enviar otra prueba.' }) }
     const devices = await client.query(`SELECT id FROM titulacion.suscripciones_push WHERE usuario_id = $1 AND activa LIMIT 1`, [request.session.usuario_id])
     if (!devices.rowCount) { await client.query('ROLLBACK'); return response.status(422).json({ message: 'Primero activa los avisos en este dispositivo.' }) }
-    const links = { ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin' }
+    const links = { ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap' }
     const id = await createNotification(client, { userId: request.session.usuario_id, type: 'PRUEBA_PUSH', title: 'Prueba de notificaciones', message: 'Este aviso permite comprobar la recepción en tu dispositivo.', link: links[request.session.rol_codigo] })
     await client.query('COMMIT')
     return response.status(201).json({ id, message: 'Prueba registrada y encolada. Comprueba si aparece en las notificaciones del teléfono; el registro no confirma su recepción.' })
@@ -2408,7 +2426,7 @@ app.get('/api/admin/users', requireAdministrator, async (request, response, next
          LEFT JOIN titulacion.carreras dc ON dc.id = d.carrera_id
          LEFT JOIN LATERAL (
            SELECT array_agg(r.codigo ORDER BY CASE r.codigo
-             WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END) AS roles
+             WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END) AS roles
            FROM titulacion.usuario_roles ur
            JOIN titulacion.roles r ON r.id = ur.rol_id
            WHERE ur.usuario_id = u.id AND ur.activo AND r.activo
@@ -2433,7 +2451,7 @@ app.get('/api/admin/users', requireAdministrator, async (request, response, next
          FROM titulacion.roles
          WHERE activo AND codigo = ANY($1::text[])
          ORDER BY CASE codigo
-           WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 ELSE 5 END`,
+           WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END`,
         [supportedRoles],
       ),
       pool.query(`SELECT id, codigo, nombre FROM titulacion.carreras WHERE activa ORDER BY nombre`),
@@ -2469,13 +2487,13 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
     const roles = normalizedRoles(request.body?.roles)
     const careerId = text(request.body?.careerId)
     const needsStudent = roles.includes('ESTUDIANTE')
-    const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
+    const needsTeacher = roles.some((role) => teacherRoleCodes.includes(role))
 
     if (firstName.length < 2 || lastName.length < 2 || !isEmail(email) || typeof password !== 'string' || password.length < 8 || roles.length === 0) {
       return response.status(422).json({ message: 'Completa nombres, apellidos, correo válido, contraseña de al menos 8 caracteres y al menos un rol.' })
     }
     if (hasIncompatibleRoleCombination(roles)) {
-      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor y Revisor se asignan a perfiles docentes.' })
+      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
     }
     const domainMessage = staffDomainMessage(email, roles)
     if (domainMessage) return response.status(422).json({ message: domainMessage })
@@ -2551,13 +2569,13 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     const careerId = text(request.body?.careerId)
     const active = typeof request.body?.active === 'boolean' ? request.body.active : null
     const needsStudent = roles.includes('ESTUDIANTE')
-    const needsTeacher = roles.some((role) => role === 'TUTOR' || role === 'REVISOR')
+    const needsTeacher = roles.some((role) => teacherRoleCodes.includes(role))
 
     if (!isUuid(userId) || firstName.length < 2 || lastName.length < 2 || !isEmail(email) || roles.length === 0 || active === null) {
       return response.status(422).json({ message: 'Completa los datos básicos, selecciona al menos un rol y define el estado del usuario.' })
     }
     if (hasIncompatibleRoleCombination(roles)) {
-      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor y Revisor se asignan a perfiles docentes.' })
+      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
     }
     if (typeof password !== 'undefined' && typeof password !== 'string') return response.status(422).json({ message: 'La contraseña no es válida.' })
     if (typeof password === 'string' && password.length > 0 && password.length < 8) return response.status(422).json({ message: 'La nueva contraseña debe tener al menos 8 caracteres.' })
@@ -2646,7 +2664,7 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
       databaseClient.query(`SELECT id, codigo FROM titulacion.roles WHERE activo AND codigo = ANY($1::text[])`, [roles]),
     ])
     if (targetRoleRows.rows.length !== roles.length) throw new Error('No fue posible validar todos los roles seleccionados.')
-    const wasPendingTeacher = needsTeacher && !allRoleRows.rows.some((item) => item.activo && ['TUTOR', 'REVISOR'].includes(item.codigo))
+    const wasPendingTeacher = needsTeacher && !allRoleRows.rows.some((item) => item.activo && teacherRoleCodes.includes(item.codigo))
     for (const existingRole of allRoleRows.rows) {
       if (!roles.includes(existingRole.codigo)) {
         await databaseClient.query(
@@ -2718,7 +2736,7 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
         type: 'ROLES_DOCENTE_ASIGNADOS',
         title: 'Roles docentes asignados',
         message: 'Administración asignó tus roles docentes. Ya puedes iniciar sesión en el sistema.',
-        link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : '/admin',
+        link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : '/admin',
         queueEmail: true,
       })
     }
@@ -3010,10 +3028,10 @@ app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, asyn
   try {
     const userId = request.params.userId
     const roles = normalizedRoles(request.body?.roles)
-    const teacherRoles = ['TUTOR', 'REVISOR']
+    const teacherRoles = teacherRoleCodes
 
     if (!isUuid(userId) || roles.length === 0 || roles.some((role) => ![...teacherRoles, 'ADMINISTRADOR'].includes(role)) || !roles.some((role) => teacherRoles.includes(role))) {
-      return response.status(422).json({ message: 'Selecciona Tutor o Revisor, y Administrador solo si también corresponde.' })
+      return response.status(422).json({ message: 'Selecciona Tutor, Revisor o DAAP, y Administrador solo si también corresponde.' })
     }
 
     await databaseClient.query('BEGIN')
@@ -3072,7 +3090,7 @@ app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, asyn
       type: 'ROLES_DOCENTE_ASIGNADOS',
       title: 'Roles docentes asignados',
       message: 'Administración asignó tus roles. Ya puedes iniciar sesión en el sistema.',
-      link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : '/admin',
+      link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : '/admin',
       queueEmail: true,
     })
     await recordAudit(databaseClient, request.session, {
@@ -3380,7 +3398,7 @@ app.get('/api/admin/dashboard', requireAdministrator, async (request, response, 
              JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
              WHERE ur.usuario_id = u.id
                AND ur.activo
-               AND r.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR')
+               AND r.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
            )
          ORDER BY u.email_confirmado_en DESC, u.apellidos, u.nombres`,
       ),

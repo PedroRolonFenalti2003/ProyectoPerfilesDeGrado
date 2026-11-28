@@ -13,6 +13,7 @@
     "qa:admin": "node server/qa-admin-dashboard.mjs",
     "qa:admin-operations": "node server/qa-admin-operations.mjs",
     "qa:defenses": "node server/qa-defense-scheduling.mjs",
+    "qa:daap": "node server/qa-daap.mjs",
     "qa:pwa": "node server/qa-pwa.mjs",
     "qa:pwa:flow": "node server/qa-pwa-flow.mjs",
     "qa:pwa:worker": "node server/qa-pwa-worker.mjs",

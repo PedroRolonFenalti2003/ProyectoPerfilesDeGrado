@@ -37,7 +37,7 @@ const privateDefenseCriteria = [
   ['CONCLUSIONES_OBJETIVOS', 'Las conclusiones se relacionan con los objetivos planteados'],
 ] as const
 
-type RoleCode = 'ESTUDIANTE' | 'TUTOR' | 'REVISOR' | 'ADMINISTRADOR'
+type RoleCode = 'ESTUDIANTE' | 'TUTOR' | 'REVISOR' | 'ADMINISTRADOR' | 'DAAP' | 'SECRETARIA'
 type RegistrationCareer = { id: string; code: string; name: string }
 
 type UserBase = {
@@ -112,7 +112,7 @@ type AppNotification = {
   readAt: string | null
   createdAt: string
 }
-type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes' | '/admin/solicitudes-registro' | '/admin/configuracion'
+type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes' | '/admin/solicitudes-registro' | '/admin/configuracion' | '/daap' | '/daap/pendientes' | '/daap/revisados'
 type NotificationTarget = { destination: NotificationDestination; projectId: string | null; type: string }
 type TutorDashboard = {
   user: TutorUser
@@ -370,17 +370,17 @@ function PushToast({ notification, onClose, onOpen }: { notification: AppNotific
 
 function notificationDestination(notification: AppNotification, activeRole: RoleCode): NotificationDestination {
   const { link } = notification
-  const fallback = ({ ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin' } as const)[activeRole]
+  const fallback = ({ ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap' } as Partial<Record<RoleCode, NotificationDestination>>)[activeRole] ?? '/student'
   const normalized = link === '/tutor/projects' ? '/tutor/proyectos'
     : link === '/reviewer/reviews' ? '/revisor/pendientes'
     : link === '/student/documents' ? '/documentos'
     : link?.startsWith('/proyectos/') ? notification.type === 'REVISION' ? '/documentos' : '/student'
     : link === '/tutor' && ['REVISION_TUTOR_ASIGNADA', 'REVISION_TUTOR_REASIGNADA', 'DEFENSA_PRIVADA_ASIGNADA', 'DEFENSA_PUBLICA_ASIGNADA'].includes(notification.type) ? '/tutor/proyectos'
     : link
-  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes', '/admin/solicitudes-registro', '/admin/configuracion']
+  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes', '/admin/solicitudes-registro', '/admin/configuracion', '/daap', '/daap/pendientes', '/daap/revisados']
   if (!destinations.includes(normalized as NotificationDestination)) return fallback
   const destination = normalized as NotificationDestination
-  const destinationRole = destination.startsWith('/tutor') ? 'TUTOR' : destination.startsWith('/revisor') ? 'REVISOR' : destination.startsWith('/admin') ? 'ADMINISTRADOR' : 'ESTUDIANTE'
+  const destinationRole = destination.startsWith('/tutor') ? 'TUTOR' : destination.startsWith('/revisor') ? 'REVISOR' : destination.startsWith('/admin') ? 'ADMINISTRADOR' : destination.startsWith('/daap') ? 'DAAP' : 'ESTUDIANTE'
   return destinationRole === activeRole ? destination : fallback
 }
 
@@ -427,6 +427,7 @@ function PortalBrand() {
 function roleLabel(role: RoleCode) {
   if (role === 'ADMINISTRADOR') return 'Administración'
   if (role === 'ESTUDIANTE') return 'Estudiante'
+  if (role === 'DAAP') return 'DAAP'
   return role[0] + role.slice(1).toLowerCase()
 }
 
@@ -2127,8 +2128,8 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
     setForm((current) => {
       if (current.roles.includes(role)) return { ...current, roles: current.roles.filter((item) => item !== role) }
       const roles = [...current.roles, role]
-      if (role === 'ESTUDIANTE') return { ...current, roles: roles.filter((item) => item !== 'TUTOR' && item !== 'REVISOR') }
-      if (role === 'TUTOR' || role === 'REVISOR') return { ...current, roles: roles.filter((item) => item !== 'ESTUDIANTE') }
+      if (role === 'ESTUDIANTE') return { ...current, roles: roles.filter((item) => item !== 'TUTOR' && item !== 'REVISOR' && item !== 'DAAP') }
+      if (role === 'TUTOR' || role === 'REVISOR' || role === 'DAAP') return { ...current, roles: roles.filter((item) => item !== 'ESTUDIANTE') }
       return { ...current, roles }
     })
   }
@@ -2141,7 +2142,7 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
       const isStudentEmail = /^[^\s@]+@est\.univalle\.edu$/i.test(email)
       const isStaffEmail = /^[^\s@]+@univalle\.edu$/i.test(email)
       if (needsStudent && !isStudentEmail) { setMessage('El correo de un estudiante debe terminar en @est.univalle.edu.'); return }
-      if (!needsStudent && !isStaffEmail) { setMessage('El correo de Tutor, Revisor o Administrador debe terminar en @univalle.edu.'); return }
+      if (!needsStudent && !isStaffEmail) { setMessage('El correo de Tutor, Revisor, DAAP o Administrador debe terminar en @univalle.edu.'); return }
     }
     setIsSubmitting(true)
     try {
@@ -2170,19 +2171,19 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
   </form>
 }
 
-function PendingTeacherRoleForm({ teacher, onCancel, onSave }: { teacher: PendingTeacher; onCancel: () => void; onSave: (payload: { roles: ('TUTOR' | 'REVISOR' | 'ADMINISTRADOR')[] }) => Promise<void> }) {
-  const [roles, setRoles] = useState<('TUTOR' | 'REVISOR' | 'ADMINISTRADOR')[]>([])
+function PendingTeacherRoleForm({ teacher, onCancel, onSave }: { teacher: PendingTeacher; onCancel: () => void; onSave: (payload: { roles: ('TUTOR' | 'REVISOR' | 'DAAP' | 'ADMINISTRADOR')[] }) => Promise<void> }) {
+  const [roles, setRoles] = useState<('TUTOR' | 'REVISOR' | 'DAAP' | 'ADMINISTRADOR')[]>([])
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  function toggleRole(role: 'TUTOR' | 'REVISOR' | 'ADMINISTRADOR') {
+  function toggleRole(role: 'TUTOR' | 'REVISOR' | 'DAAP' | 'ADMINISTRADOR') {
     setRoles((current) => current.includes(role) ? current.filter((item) => item !== role) : [...current, role])
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!roles.some((role) => role === 'TUTOR' || role === 'REVISOR')) {
-      setMessage('Selecciona al menos Tutor o Revisor.')
+    if (!roles.some((role) => role === 'TUTOR' || role === 'REVISOR' || role === 'DAAP')) {
+      setMessage('Selecciona al menos Tutor, Revisor o DAAP.')
       return
     }
     setMessage('')
@@ -2199,7 +2200,7 @@ function PendingTeacherRoleForm({ teacher, onCancel, onSave }: { teacher: Pendin
   return <form className="admin-operation-card admin-pending-teacher-form" onSubmit={(event) => void submit(event)}>
     <div className="admin-operation-heading"><Icon name="user" /><div><p>Asignar roles</p><h2>{teacher.fullName}</h2></div></div>
     <p><strong>{teacher.email}</strong> · Selecciona los roles que habilitarán su acceso.</p>
-    <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div><label className="admin-role-check role-tutor"><input checked={roles.includes('TUTOR')} disabled={isSubmitting} onChange={() => toggleRole('TUTOR')} type="checkbox" /><span>Tutor</span></label><label className="admin-role-check role-revisor"><input checked={roles.includes('REVISOR')} disabled={isSubmitting} onChange={() => toggleRole('REVISOR')} type="checkbox" /><span>Revisor</span></label><label className="admin-role-check role-administrador"><input checked={roles.includes('ADMINISTRADOR')} disabled={isSubmitting} onChange={() => toggleRole('ADMINISTRADOR')} type="checkbox" /><span>Administrador</span></label></div></fieldset>
+    <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div><label className="admin-role-check role-tutor"><input checked={roles.includes('TUTOR')} disabled={isSubmitting} onChange={() => toggleRole('TUTOR')} type="checkbox" /><span>Tutor</span></label><label className="admin-role-check role-revisor"><input checked={roles.includes('REVISOR')} disabled={isSubmitting} onChange={() => toggleRole('REVISOR')} type="checkbox" /><span>Revisor</span></label><label className="admin-role-check role-daap"><input checked={roles.includes('DAAP')} disabled={isSubmitting} onChange={() => toggleRole('DAAP')} type="checkbox" /><span>DAAP</span></label><label className="admin-role-check role-administrador"><input checked={roles.includes('ADMINISTRADOR')} disabled={isSubmitting} onChange={() => toggleRole('ADMINISTRADOR')} type="checkbox" /><span>Administrador</span></label></div></fieldset>
     {message && <p className="student-message is-visible tutor-message">{message}</p>}
     <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={onCancel} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting} type="submit">{isSubmitting ? 'Asignando…' : 'Asignar roles y habilitar acceso'}</button></div>
   </form>
@@ -2625,7 +2626,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
     setSelectedProjectId(result.project.id)
   }
 
-  async function assignTeacherRoles(teacher: PendingTeacher, payload: { roles: ('TUTOR' | 'REVISOR' | 'ADMINISTRADOR')[] }) {
+  async function assignTeacherRoles(teacher: PendingTeacher, payload: { roles: ('TUTOR' | 'REVISOR' | 'DAAP' | 'ADMINISTRADOR')[] }) {
     const result = await api<{ message: string }>(`/api/admin/pending-teachers/${teacher.id}/roles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
