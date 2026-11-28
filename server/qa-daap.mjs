@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import bcrypt from 'bcryptjs'
 import pg from 'pg'
 import { databaseConnectionOptions } from './database-config.mjs'
+import { runPendingReviewReminders } from './index.js'
 
 const { Pool } = pg
 const port = Number(process.env.PORT ?? 3001)
@@ -171,6 +172,7 @@ try {
   const old = (await pool.query(`SELECT activo, fecha_fin FROM titulacion.asignaciones_proyecto WHERE id = $1`, [previous])).rows[0]
   assert.ok(!old.activo && old.fecha_fin, 'reassign-transfer: la asignación de D no se cerró')
   assert.deepEqual(await notice(d2.userId, 'DAAP_REVISION_REASIGNADA'), ['/daap/pendientes'], 'reassign-transfer: notificación')
+  assert.match((await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE usuario_id = $1 AND tipo = 'DAAP_REVISION_REASIGNADA'`, [d2.userId])).rows[0].mensaje, /V1/, 'reassign-transfer: el aviso indica la versión')
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.rondas_revision WHERE id = $1 AND cerrada_en IS NULL`, [round])).rows[0].n, 1, 'reassign-transfer: la ronda cambió')
 
   // ---- upload ----
@@ -296,6 +298,11 @@ try {
   assert.equal((await bootstrapPrivate(P4)).daapStatus, 'OBSERVADO', 'reject: daapStatus')
   const rejected = (await noticesOf(P4.id, 'DAAP_OBSERVADO')).filter((row) => row.usuario_id === P4.userId)
   assert.ok(rejected.length === 1 && /V1/.test(rejected[0].mensaje) && rejected[0].enlace === '/documentos', 'reject: aviso al estudiante')
+  const rejectedAll = await noticesOf(P4.id, 'DAAP_OBSERVADO')
+  for (const [label, userId, link] of [['tutor', tutor.userId, '/tutor/proyectos'], ['R1', r1.userId, '/revisor'], ['R2', r2.userId, '/revisor'], ['admin', adminId, '/admin']]) {
+    const row = rejectedAll.find((item) => item.usuario_id === userId)
+    assert.ok(row && /V1/.test(row.mensaje) && row.enlace === link, `reject: aviso DAAP_OBSERVADO a ${label}`)
+  }
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.cola_correos_notificacion c JOIN titulacion.notificaciones n ON n.id = c.notificacion_id WHERE n.proyecto_id = $1 AND n.tipo = 'DAAP_OBSERVADO'`, [P4.id])).rows[0].n, 1, 'reject: correo en cola')
   // resubmit
   const observed = (await pool.query(`SELECT o.id FROM titulacion.observaciones o JOIN titulacion.revisiones r ON r.id = o.revision_id WHERE r.id = $1`, [pending.id])).rows[0].id
@@ -421,6 +428,58 @@ try {
   assert.equal(incomplete.message, 'Asigna tutor y los dos revisores antes de programar la defensa.', 'schedule-team-incomplete: texto')
   assert.equal(await schedulesOf(P7.id), 0, 'schedule-team-incomplete: no debe guardar la defensa')
   assert.equal((await tribunalRounds(P7.id, 'DOCUMENTO_PRIVADO')).length, 0, 'schedule-team-incomplete: sin ronda')
+
+  // ---- correcciones del QA de la Entrega 1 ----
+  // tutor-proposal-daap-conflict: el DAAP del proyecto no puede proponerse como tutor
+  const registroPhase = (await pool.query(`SELECT id FROM titulacion.fases WHERE codigo = 'REGISTRO'`)).rows[0].id
+  const P8 = await makeProject('8', { daapTeacher: t2 })
+  await pool.query(`UPDATE titulacion.proyectos SET fase_actual_id = $2, estado_actual_id = $3 WHERE id = $1`, [P8.id, registroPhase, cat.state_id])
+  await pool.query(`DELETE FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $1 AND tipo = 'TUTOR'`, [P8.id])
+  await pool.query(`INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo, fecha_fin, motivo_cambio) VALUES ($1, $2, 'TUTOR', $3, false, now(), 'Tutor declinó la tutoría.')`, [P8.id, tutor.id, adminId])
+  const proposal = await (await expect(await post(`/api/student/projects/${P8.id}/tutor-proposal`, { tutorId: t2.id }, P8.cookie), 422, 'tutor-proposal-daap-conflict')).json()
+  assert.equal(proposal.code, 'DAAP_CONFLICT', 'tutor-proposal-daap-conflict: code')
+  assert.equal(proposal.message, 'Este docente es el DAAP del proyecto; no puede ser su tutor ni revisor.', 'tutor-proposal-daap-conflict: texto')
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $1 AND tipo = 'TUTOR' AND fecha_fin IS NULL`, [P8.id])).rows[0].n, 0, 'tutor-proposal-daap-conflict: no debe crear invitación')
+
+  // assign-opens-round-without-pending-state: versión subida sin ronda aunque el estado no sea PENDIENTE_APROBACION_DAAP
+  const P9 = await makeProject('9', { withVersion: true })
+  assert.equal(await stateOf(P9.id), 'EN_DOCUMENTO_PRIVADO', 'assign-opens-round-without-pending-state: estado inicial')
+  const reopened9 = await (await expect(await putDaap(P9.id, d.id), 200, 'assign-opens-round-without-pending-state')).json()
+  assert.equal(reopened9.roundOpened, true, 'assign-opens-round-without-pending-state: roundOpened')
+  const rounds9 = await roundsOf(P9.id)
+  assert.ok(rounds9.length === 1 && rounds9[0].es_daap && !rounds9[0].cerrada_en && rounds9[0].reviews === 1, 'assign-opens-round-without-pending-state: ronda DAAP abierta')
+  assert.equal(await stateOf(P9.id), 'PENDIENTE_APROBACION_DAAP', 'assign-opens-round-without-pending-state: estado')
+
+  // pending-notice-dedupe: un admin que también es tutor recibe un solo aviso, el de su rol de equipo
+  const adminTutor = await teacher('admtutor', ['ADMINISTRADOR', 'TUTOR'])
+  const P10 = await makeProject('10', { daapTeacher: d2 })
+  await pool.query(`UPDATE titulacion.asignaciones_proyecto SET docente_id = $2 WHERE proyecto_id = $1 AND tipo = 'TUTOR'`, [P10.id, adminTutor.id])
+  await expect(await uploadVersion(P10), 201, 'pending-notice-dedupe: carga')
+  const pending10 = (await noticesOf(P10.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')).filter((row) => row.usuario_id === adminTutor.userId)
+  assert.ok(pending10.length === 1 && pending10[0].enlace === '/tutor/proyectos' && !/Falta asignar DAAP/.test(pending10[0].mensaje), 'pending-notice-dedupe: un solo aviso con el enlace del tutor')
+  assert.equal((await noticesOf(P10.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')).filter((row) => row.usuario_id === adminId).length, 1, 'pending-notice-dedupe: el otro admin recibe su aviso')
+
+  // reminders-gated: una ronda del tribunal gateada no genera recordatorios antes de la hora de la defensa
+  {
+    const P11 = await makeProject('11', { withVersion: true, daapTeacher: d })
+    const daapRound11 = (await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, es_daap, cerrada_en) VALUES ($1, $2, 1, $3, true, now()) RETURNING id`, [P11.versionId, cat.phase_id, adminId])).rows[0].id
+    await pool.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, decidida_en) SELECT $1, id, 'APROBADO', now() FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $2 AND tipo = 'DAAP'`, [daapRound11, P11.id])
+    await expect(await putSchedule(P11.id, 'PRIVATE', slot(6)), 200, 'reminders-gated: programar')
+    await pool.query(`UPDATE titulacion.asignaciones_proyecto SET fecha_asignacion = now() - interval '5 days', respondida_en = CASE WHEN respondida_en IS NULL THEN NULL ELSE now() - interval '5 days' END WHERE proyecto_id = $1`, [P11.id])
+    await pool.query(`UPDATE titulacion.rondas_revision SET fecha_solicitud = now() - interval '3 days' WHERE id = ANY($1::uuid[])`, [(await tribunalRounds(P11.id, 'DOCUMENTO_PRIVADO')).map((row) => row.id)])
+    const remindersOf = async () => (await noticesOf(P11.id, 'RECORDATORIO_REVISION_PENDIENTE')).length
+    // El .env es producción: se acota la consulta de recordatorios al proyecto QA para no avisar a revisiones reales.
+    const runReminders = async () => {
+      const client = await pool.connect()
+      const scoped = { query: (sql, params) => client.query(typeof sql === 'string' ? sql.replace("WHERE r.decision = 'PENDIENTE'", `WHERE r.decision = 'PENDIENTE' AND p.id = '${P11.id}'`) : sql, params) }
+      try { return await runPendingReviewReminders({ databaseClient: scoped }) } finally { client.release() }
+    }
+    await runReminders()
+    assert.equal(await remindersOf(), 0, 'reminders-gated: defensa futura no debe generar recordatorios')
+    await setDefenseTime(P11.id, 'PRIVADA', `- interval '3 days'`)
+    await runReminders()
+    assert.equal(await remindersOf(), 3, 'reminders-gated: defensa de hace 3 días sí genera recordatorios')
+  }
 
   console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado, dictamen y programación con formularios del tribunal verificados.')
 } finally {

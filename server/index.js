@@ -1053,8 +1053,10 @@ export async function runPendingReviewReminders({ databaseClient = null } = {}) 
        JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
        JOIN titulacion.documentos document ON document.id = vd.documento_id
        JOIN titulacion.proyectos p ON p.id = document.proyecto_id
+       ${defenseFormGateJoin('rr.id')}
        WHERE r.decision = 'PENDIENTE'
-         AND GREATEST(rr.fecha_solicitud, a.fecha_asignacion, COALESCE(a.respondida_en, a.fecha_asignacion)) <= now() - interval '2 days'
+         AND COALESCE(form_gate.habilitado, true)
+         AND GREATEST(COALESCE(form_gate.disponible_desde, rr.fecha_solicitud), a.fecha_asignacion, COALESCE(a.respondida_en, a.fecha_asignacion)) <= now() - interval '2 days'
          AND NOT EXISTS (
            SELECT 1
            FROM titulacion.notificaciones notification
@@ -1281,11 +1283,12 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
   return { scheduled: true, roundId: round.rows[0].id }
 }
 
-async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, links, emailStudent = false }) {
+// Un usuario recibe un solo aviso: gana la primera audiencia de la lista; `messages` permite un texto por audiencia.
+async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, messages = {}, links, emailStudent = false }) {
   const recipients = new Map()
   const add = (rows, audience) => {
     for (const row of rows) {
-      if (!recipients.has(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, student: audience === 'STUDENT' })
+      if (!recipients.has(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, message: messages[audience] ?? message, student: audience === 'STUDENT' })
     }
   }
   const teachers = (assignmentTypes) => databaseClient.query(
@@ -1325,7 +1328,7 @@ async function notifyProjectParticipants(databaseClient, { projectId, audiences,
       projectId,
       type,
       title,
-      message,
+      message: recipient.message,
       link: recipient.link,
       queueEmail: emailStudent && recipient.student,
     })
@@ -1400,17 +1403,13 @@ async function scheduleDaapReview(databaseClient, { project, documentId, version
   }
   await notifyProjectParticipants(databaseClient, { ...base, audiences: ['STUDENT'], message, links: { STUDENT: '/documentos' } })
   const staffMessage = `El documento V${versionNumber} de ${project.codigo_seguimiento} quedó pendiente de aprobación DAAP. La defensa privada no se puede programar hasta que el DAAP lo apruebe.`
+  // Una sola llamada: un admin que también es tutor o revisor recibe solo el aviso de su rol de equipo.
   await notifyProjectParticipants(databaseClient, {
     ...base,
-    audiences: ['TUTOR', 'REVIEWERS'],
+    audiences: ['TUTOR', 'REVIEWERS', 'ADMINS'],
     message: staffMessage,
-    links: { TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor' },
-  })
-  await notifyProjectParticipants(databaseClient, {
-    ...base,
-    audiences: ['ADMINS'],
-    message: `${staffMessage}${assignment ? '' : ' Falta asignar DAAP.'}`,
-    links: { ADMINS: '/admin' },
+    messages: { ADMINS: `${staffMessage}${assignment ? '' : ' Falta asignar DAAP.'}` },
+    links: { TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
   })
   return { scheduled: Boolean(assignment), roundId, reason: assignment ? null : 'daap-missing' }
 }
@@ -1767,7 +1766,7 @@ async function staffWithRole(databaseClient, { teacherId, roleCode }) {
 
 async function openReviewRoundForProject(databaseClient, projectId, { daap = false } = {}) {
   const result = await databaseClient.query(
-    `SELECT rr.id
+    `SELECT rr.id, vd.numero_version
      FROM titulacion.rondas_revision rr
      JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
      JOIN titulacion.documentos d ON d.id = vd.documento_id
@@ -1807,8 +1806,8 @@ async function activeDaapAssignment(databaseClient, projectId) {
     `SELECT a.id, a.docente_id, d.usuario_id, u.correo
      FROM titulacion.asignaciones_proyecto a
      JOIN titulacion.docentes d ON d.id = a.docente_id
-     JOIN titulacion.usuarios u ON u.id = d.usuario_id
-     WHERE a.proyecto_id = $1 AND a.tipo = 'DAAP' AND a.activo
+     JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
+     WHERE a.proyecto_id = $1 AND a.tipo = 'DAAP' AND a.activo AND a.fecha_fin IS NULL
      LIMIT 1`,
     [projectId],
   )
@@ -1912,7 +1911,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
       type: pendingReview.transferred ? 'DAAP_REVISION_REASIGNADA' : 'DAAP_ASIGNADO',
       title: pendingReview.transferred ? 'Revisión DAAP reasignada' : 'Designación como DAAP',
       message: pendingReview.transferred
-        ? `Administración te asignó la aprobación pendiente del proyecto ${project.codigo_seguimiento}. Ingresa para registrar tu decisión.`
+        ? `Administración te asignó la aprobación pendiente de la versión V${openRound.numero_version} del proyecto ${project.codigo_seguimiento}. Ingresa para registrar tu decisión.`
         : `Administración te designó como DAAP del proyecto ${project.codigo_seguimiento}.`,
       link: pendingReview.transferred ? '/daap/pendientes' : '/daap',
     })
@@ -4201,7 +4200,8 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
     const change = await replaceProjectAssignment(databaseClient, { project, type: 'DAAP', staff: daap, assignedByUserId: request.session.usuario_id })
     // Si el documento privado esperaba al DAAP sin ronda abierta, la ronda se abre ahora.
     let roundOpened = false
-    if (project.estado_codigo === 'PENDIENTE_APROBACION_DAAP') {
+    // También cuando hay versión subida sin ninguna ronda (daapStatus PENDIENTE) aunque el estado no sea PENDIENTE_APROBACION_DAAP.
+    if (project.estado_codigo === 'PENDIENTE_APROBACION_DAAP' || (await privateDaapStatus(databaseClient, projectId)) === 'PENDIENTE') {
       const pending = await databaseClient.query(
         `SELECT d.id AS document_id, vd.id AS version_id, vd.numero_version
          FROM titulacion.documentos d
@@ -4220,6 +4220,21 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
         [projectId],
       )
       if (pending.rows[0]) {
+        if (project.estado_codigo !== 'PENDIENTE_APROBACION_DAAP') {
+          const catalog = await databaseClient.query(
+            `SELECT (SELECT id FROM titulacion.fases WHERE codigo = 'DOCUMENTO_PRIVADO' AND activa) AS phase_id,
+                    (SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'PENDIENTE_APROBACION_DAAP') AS state_id`,
+          )
+          await recordProjectStatus(databaseClient, {
+            projectId,
+            previousStateId: project.estado_actual_id,
+            nextStateId: catalog.rows[0].state_id,
+            previousPhaseId: project.fase_actual_id,
+            nextPhaseId: catalog.rows[0].phase_id,
+            userId: request.session.usuario_id,
+            reason: `Documento para defensa privada V${pending.rows[0].numero_version} pendiente de aprobación DAAP.`,
+          })
+        }
         await openDaapRound(databaseClient, {
           project,
           documentId: pending.rows[0].document_id,
@@ -5908,11 +5923,12 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, re
     } else {
       await notifyProjectParticipants(databaseClient, {
         projectId: review.project_id,
-        audiences: ['STUDENT'],
+        audiences: ['STUDENT', 'TUTOR', 'REVIEWERS', 'ADMINS'],
         type: 'DAAP_OBSERVADO',
         title: 'Documento privado rechazado por el DAAP',
-        message: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.`,
-        links: { STUDENT: '/documentos' },
+        message: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. El estudiante debe subir una versión corregida.`,
+        messages: { STUDENT: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.` },
+        links: { STUDENT: '/documentos', TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
         emailStudent: true,
       })
     }
@@ -6101,7 +6117,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
            JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
            JOIN titulacion.documentos latest_document ON latest_document.id = latest_version.documento_id
            WHERE latest_document.proyecto_id = $1
-           ORDER BY latest.numero_ronda DESC
+           ORDER BY latest.fecha_solicitud DESC
            LIMIT 1
          )
        ORDER BY a.tipo`,
@@ -6342,6 +6358,10 @@ app.post('/api/student/projects/:projectId/tutor-proposal', requireStudent, asyn
     if (!tutor) {
       await databaseClient.query('ROLLBACK')
       return response.status(422).json({ message: 'Selecciona un tutor disponible de la lista.' })
+    }
+    if ((await activeDaapAssignment(databaseClient, projectId))?.docente_id === tutor.id) {
+      await databaseClient.query('ROLLBACK')
+      return response.status(422).json({ code: 'DAAP_CONFLICT', message: 'Este docente es el DAAP del proyecto; no puede ser su tutor ni revisor.' })
     }
     const previouslyDeclined = await databaseClient.query(
       `SELECT 1
