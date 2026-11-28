@@ -74,7 +74,7 @@ type AdministratorUser = UserBase & {
 }
 type User = StudentUser | TutorUser | ReviewerUser | AdministratorUser
 type ReviewParticipant = { assignmentType: string; reviewer: string; decision: string; decidedAt: string | null }
-type DefenseSchedule = { available: boolean; scheduledAt: string | null; location: string | null; documentUploaded: boolean }
+type DefenseSchedule = { available: boolean; scheduledAt: string | null; location: string | null; documentUploaded: boolean; daapStatus?: string | null; daapAssigned?: boolean }
 type DefenseSchedules = { private: DefenseSchedule; public: DefenseSchedule }
 type TutorAssignment = {
   id: string
@@ -906,6 +906,10 @@ function ProjectPhaseTimeline({ phaseCode, statusCode, defenses, inCard = false 
 
 function ExistingProject({ project, message, rejectionReasons, reviewProgress }: { project: Project; message: string; rejectionReasons: ProjectRejectionReason[]; reviewProgress: Bootstrap['reviewProgress'] }) {
   const status = projectStatusPresentation(project.statusCode)
+  if (project.statusCode === 'OBSERVADO' && project.phaseCode === 'DOCUMENTO_PRIVADO' && project.defenses.private.daapStatus === 'OBSERVADO') {
+    status.label = 'Rechazado por el DAAP'
+    status.message = 'El DAAP rechazó tu documento; revisa las observaciones y sube una versión corregida.'
+  }
   const isPrivateStage = project.statusCode === 'EN_DOCUMENTO_PRIVADO'
   if ((isPrivateStage || project.statusCode === 'EN_DOCUMENTO_PUBLICO') && (isPrivateStage ? project.defenses.private : project.defenses.public).documentUploaded) {
     const schedule = isPrivateStage ? project.defenses.private : project.defenses.public
@@ -1158,8 +1162,9 @@ function reviewDecisionLabel(decision: string) {
 function ReviewProgress({ reviews }: { reviews: ReviewParticipant[] }) {
   const missing = reviews.filter((review) => review.decision === 'PENDIENTE')
   const observed = reviews.some((review) => review.decision === 'OBSERVADO' || review.decision === 'RECHAZADO')
+  const isDaapRound = reviews.length > 0 && reviews.every((review) => review.assignmentType === 'DAAP')
   return <div className={`review-progress ${observed ? 'is-observed' : reviews.length > 0 && missing.length === 0 ? 'is-approved' : 'is-pending'}`}>
-    <strong>{observed ? 'Proyecto observado' : reviews.length > 0 && missing.length === 0 ? 'Proyecto aprobado por la ronda' : 'Revisión en curso'}</strong>
+    <strong>{observed ? (isDaapRound ? 'Documento rechazado por el DAAP' : 'Proyecto observado') : reviews.length > 0 && missing.length === 0 ? (isDaapRound ? 'Documento aprobado por el DAAP' : 'Proyecto aprobado por la ronda') : 'Revisión en curso'}</strong>
     <div className="review-progress-members">{reviews.map((review) => <span className={`review-progress-member decision-${review.decision.toLowerCase()}`} key={`${review.assignmentType}-${review.reviewer}`}><b>{reviewerRoleLabel(review.assignmentType)}</b> · {reviewerRoleLabel(review.assignmentType) === 'Tutor' ? review.reviewer : review.reviewer} — {review.assignmentType === 'DAAP' && review.decision === 'OBSERVADO' ? 'Rechazado' : reviewDecisionLabel(review.decision)}</span>)}</div>
     {missing.length > 0 && <small>Falta: {missing.map((review) => `${reviewerRoleLabel(review.assignmentType)} (${review.reviewer})`).join(', ')}.</small>}
   </div>
@@ -1669,7 +1674,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       return
     }
     if (decision === 'OBSERVADO' && observations.length === 0) {
-      setMessage('Registra al menos una observación antes de devolver el perfil.')
+      setMessage(isDaap ? 'Registra al menos una observación antes de rechazar el documento.' : 'Registra al menos una observación antes de devolver el perfil.')
       return
     }
     setIsSubmitting(true)

@@ -354,10 +354,10 @@ function reviewDecisionBody(body) {
   }
 }
 
-function reviewDecisionError(reviewId, { decision, observations }) {
+function reviewDecisionError(reviewId, { decision, observations }, { daap = false } = {}) {
   if (!isUuid(reviewId) || !['APROBADO', 'OBSERVADO'].includes(decision)) return 'Selecciona un dictamen válido para la revisión.'
-  if (decision === 'OBSERVADO' && observations.length === 0) return 'Registra al menos una observación antes de devolver el perfil.'
-  if (decision === 'APROBADO' && observations.length > 0) return 'Para aprobar el perfil elimina las observaciones o selecciona devolver con observaciones.'
+  if (decision === 'OBSERVADO' && observations.length === 0) return daap ? 'Registra al menos una observación antes de rechazar el documento.' : 'Registra al menos una observación antes de devolver el perfil.'
+  if (decision === 'APROBADO' && observations.length > 0) return daap ? 'Para aprobar el documento no debe haber observaciones; si hay correcciones, selecciona Rechazar.' : 'Para aprobar el perfil elimina las observaciones o selecciona devolver con observaciones.'
   return null
 }
 
@@ -5707,7 +5707,7 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, re
     const { reviewId } = request.params
     const input = reviewDecisionBody(request.body)
     const { decision, generalComment, observations, formatCriteria, backgroundCriteria } = input
-    const inputError = reviewDecisionError(reviewId, input)
+    const inputError = reviewDecisionError(reviewId, input, { daap: true })
     if (inputError) return response.status(422).json({ message: inputError })
     if (!formatCriteria || !backgroundCriteria) {
       return response.status(422).json({ message: 'Completa todos los criterios requeridos antes de emitir el dictamen.' })

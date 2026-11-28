@@ -289,7 +289,7 @@ try {
   // decision-other-daap
   await expect(await decide(pending.id, { decision: 'APROBADO' }, (await login(d2.email)).cookie), 404, 'decision-other-daap')
   // reject-needs-observation
-  await expect(await decide(pending.id, { decision: 'OBSERVADO' }), 422, 'reject-needs-observation')
+  assert.equal((await (await expect(await decide(pending.id, { decision: 'OBSERVADO' }), 422, 'reject-needs-observation')).json()).message, 'Registra al menos una observación antes de rechazar el documento.', 'reject-needs-observation: texto')
   // reject
   await expect(await decide(pending.id, { decision: 'OBSERVADO', observations: ['Falta el marco teórico.'] }), 200, 'reject')
   assert.equal(await stateOf(P4.id), 'OBSERVADO', 'reject: estado')
