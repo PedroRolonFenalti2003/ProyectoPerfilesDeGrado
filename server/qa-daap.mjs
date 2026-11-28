@@ -320,7 +320,98 @@ try {
   // double-decision
   await expect(await decide(second.id, { decision: 'APROBADO' }), 409, 'double-decision')
 
-  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado y dictamen verificados.')
+  // ---- schedule ----
+  // Fechas lejanas y aleatorias: el .env apunta a producción y la agenda es global (choques de 2 h).
+  const baseDay = Date.UTC(2098, 0, 1) + Math.floor(Math.random() * 300) * 86400000
+  const slot = (dayOffset) => { const iso = new Date(baseDay + dayOffset * 86400000 + 10 * 3600000).toISOString(); return { date: iso.slice(0, 10), time: iso.slice(11, 16) } }
+  const putSchedule = (id, type, parts) => fetch(`${apiUrl}/api/admin/projects/${id}/defense-schedules/${type}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: adminCookie }, body: JSON.stringify({ ...parts, location: 'Auditorio QA' }) })
+  const schedulesOf = async (id) => (await pool.query(`SELECT count(*)::int AS n FROM titulacion.defensas_programadas WHERE proyecto_id = $1`, [id])).rows[0].n
+  const setDefenseTime = (id, type, interval) => pool.query(`UPDATE titulacion.defensas_programadas SET fecha_hora = now() ${interval} WHERE proyecto_id = $1 AND tipo = $2`, [id, type])
+  const tribunalRounds = async (id, documentType) => (await pool.query(
+    `SELECT rr.id, rr.cerrada_en, rr.habilitar_con_defensa, vd.numero_version, (SELECT count(*)::int FROM titulacion.revisiones r WHERE r.ronda_revision_id = rr.id) AS reviews
+     FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id
+     WHERE d.proyecto_id = $1 AND d.tipo_documento = $2 AND NOT rr.es_daap ORDER BY rr.numero_ronda`, [id, documentType])).rows
+  const privateCriteria = (value) => ['FUENTES_ACTUALIZADAS', 'ANALISIS_LITERATURA', 'METODOLOGIA', 'RESULTADOS_OBJETIVOS', 'CONCLUSIONES_OBJETIVOS'].map((code) => ({ code, value }))
+  const approvedForm = { decision: 'APROBADO', generalComment: 'Cumple la guía.', observations: [], backgroundCriteria: privateCriteria('BUENO') }
+  const observedForm = { decision: 'OBSERVADO', generalComment: 'Requiere ajustes.', observations: ['Ajustar la metodología.'], backgroundCriteria: privateCriteria('REGULAR') }
+  const reviewIdOf = async (id, type) => (await pool.query(`SELECT r.id FROM titulacion.revisiones r JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id WHERE a.proyecto_id = $1 AND a.tipo = $2 AND r.decision = 'PENDIENTE'`, [id, type])).rows[0]?.id
+  const r1Cookie = (await login(r1.email)).cookie
+  const r2Cookie = (await login(r2.email)).cookie
+  const reviewerDecide = async (cookie, id, type, body, status, label) => expect(await post(`/api/reviewer/reviews/${await reviewIdOf(id, type)}/decision`, body, cookie), status, label)
+  const tutorDecide = (id, body, status, label) => post(`/api/tutor/projects/${id}/formulario2`, body, tutorCookie).then((response) => expect(response, status, label))
+
+  // blocked-without-daap
+  const blocked = await (await expect(await putSchedule(P1.id, 'PRIVATE', slot(0)), 409, 'blocked-without-daap')).json()
+  assert.equal(blocked.code, 'DAAP_APPROVAL_REQUIRED', 'blocked-without-daap: code')
+  assert.equal(blocked.message, 'La defensa privada se puede programar cuando el DAAP apruebe el documento.', 'blocked-without-daap: texto')
+  assert.equal(await schedulesOf(P1.id), 0, 'blocked-without-daap: no debe guardar la defensa')
+  // schedule-creates-round (P4: V2 aprobada por el DAAP)
+  assert.equal((await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO')).length, 0, 'schedule-creates-round: sin ronda del tribunal antes de programar')
+  await expect(await putSchedule(P4.id, 'PRIVATE', slot(0)), 200, 'schedule-creates-round')
+  const created = await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO')
+  assert.ok(created.length === 1 && !created[0].cerrada_en && created[0].habilitar_con_defensa && created[0].numero_version === 2 && created[0].reviews === 3, 'schedule-creates-round: una ronda abierta, gateada, sobre V2 con 3 revisiones')
+  assert.equal((await noticesOf(P4.id, 'DEFENSA_PRIVADA_ASIGNADA')).length, 0, 'schedule-creates-round: no debe haber avisos DEFENSA_PRIVADA_ASIGNADA')
+  const programmed = await noticesOf(P4.id, 'DEFENSA_PRIVADA_PROGRAMADA')
+  for (const [label, userId] of [['estudiante', P4.userId], ['tutor', tutor.userId], ['R1', r1.userId], ['R2', r2.userId], ['DAAP', d.userId]]) {
+    const row = programmed.find((item) => item.usuario_id === userId)
+    assert.ok(row && /Formulario 3/.test(row.mensaje), `schedule-creates-round: aviso a ${label} con Formulario 3`)
+  }
+  assert.equal(programmed.find((item) => item.usuario_id === d.userId).enlace, '/daap', 'schedule-creates-round: enlace del DAAP')
+  assert.equal(await stateOf(P4.id), 'EN_DOCUMENTO_PRIVADO', 'schedule-creates-round: estado')
+  // reschedule-no-duplicate
+  await expect(await putSchedule(P4.id, 'PRIVATE', slot(1)), 200, 'reschedule-no-duplicate')
+  assert.equal((await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO')).length, 1, 'reschedule-no-duplicate: sigue 1 sola ronda')
+  // gate-before
+  await setDefenseTime(P4.id, 'PRIVADA', `+ interval '1 minute'`)
+  const gatedReview = (await (await expect(await daapGet('/api/reviewer/dashboard', r1Cookie), 200, 'gate-before: dashboard')).json()).pendingReviews.find((item) => item.projectId === P4.id)
+  assert.ok(gatedReview && gatedReview.canSubmit === false && gatedReview.formAvailableFrom, 'gate-before: canSubmit false con formAvailableFrom')
+  const gated = await (await reviewerDecide(r1Cookie, P4.id, 'REVISOR_1', observedForm, 409, 'gate-before: revisor')).json()
+  assert.ok(gated.code === 'DEFENSE_FORM_NOT_YET_ENABLED' && gated.availableFrom, 'gate-before: code y availableFrom del revisor')
+  const gatedTutor = await (await tutorDecide(P4.id, approvedForm, 409, 'gate-before: tutor')).json()
+  assert.ok(gatedTutor.code === 'DEFENSE_FORM_NOT_YET_ENABLED' && gatedTutor.availableFrom, 'gate-before: code y availableFrom del tutor')
+  const gatedAssignment = (await (await expect(await daapGet('/api/tutor/dashboard', tutorCookie), 200, 'gate-before: dashboard tutor')).json()).projects.find((item) => item.projectId === P4.id)
+  assert.ok(gatedAssignment.formAvailableFrom, 'gate-before: dashboard del tutor con formAvailableFrom')
+  // gate-after
+  await setDefenseTime(P4.id, 'PRIVADA', `- interval '1 minute'`)
+  await reviewerDecide(r1Cookie, P4.id, 'REVISOR_1', observedForm, 200, 'gate-after: R1 observa')
+  await tutorDecide(P4.id, approvedForm, 200, 'gate-after: tutor aprueba')
+  await reviewerDecide(r2Cookie, P4.id, 'REVISOR_2', approvedForm, 200, 'gate-after: R2 aprueba')
+  assert.ok((await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO'))[0].cerrada_en, 'gate-after: ronda cerrada')
+  assert.equal(await stateOf(P4.id), 'OBSERVADO', 'gate-after: estado')
+  // reschedule-after-tribunal-observation
+  const tribunalObservation = (await pool.query(`SELECT o.id FROM titulacion.observaciones o JOIN titulacion.revisiones r ON r.id = o.revision_id JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1 AND o.estado = 'ABIERTA'`, [P4.documentId])).rows[0].id
+  await expect(await uploadVersion(P4, [{ id: tribunalObservation, response: 'Se ajustó la metodología.' }]), 201, 'reschedule-after-tribunal-observation: carga')
+  const corrected = await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO')
+  assert.ok(corrected.length === 2 && !corrected[1].cerrada_en && !corrected[1].habilitar_con_defensa && corrected[1].numero_version === 3 && corrected[1].reviews === 3, 'reschedule-after-tribunal-observation: ronda de corrección sin bloqueo de hora')
+  await expect(await putSchedule(P4.id, 'PRIVATE', slot(2)), 200, 'reschedule-after-tribunal-observation: programar')
+  assert.equal((await tribunalRounds(P4.id, 'DOCUMENTO_PRIVADO')).length, 2, 'reschedule-after-tribunal-observation: no se crea otra ronda')
+  // legacy-project
+  const P5 = await makeProject('5', { withVersion: true })
+  const legacyRound = (await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id) VALUES ($1, $2, 1, $3) RETURNING id`, [P5.versionId, cat.phase_id, adminId])).rows[0].id
+  await pool.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id) SELECT $1, id FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $2 AND tipo IN ('TUTOR', 'REVISOR_1', 'REVISOR_2')`, [legacyRound, P5.id])
+  await pool.query(`INSERT INTO titulacion.defensas_programadas (proyecto_id, tipo, fecha_hora, lugar, programada_por_usuario_id) VALUES ($1, 'PRIVADA', $2, 'Auditorio QA', $3)`, [P5.id, new Date(Date.UTC(2098, 11, 1, 14)), adminId])
+  await expect(await putSchedule(P5.id, 'PRIVATE', slot(3)), 200, 'legacy-project: reprogramar')
+  assert.equal((await tribunalRounds(P5.id, 'DOCUMENTO_PRIVADO')).length, 1, 'legacy-project: no se crea otra ronda')
+  await reviewerDecide(r1Cookie, P5.id, 'REVISOR_1', observedForm, 200, 'legacy-project: dictamen antes de la hora')
+  // public-upload-no-round
+  const P6 = await makeProject('6')
+  const publicPhase = (await pool.query(`SELECT (SELECT id FROM titulacion.fases WHERE codigo = 'DOCUMENTO_PUBLICO') AS phase_id, (SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'EN_DOCUMENTO_PUBLICO') AS state_id`)).rows[0]
+  await pool.query(`UPDATE titulacion.proyectos SET fase_actual_id = $2, estado_actual_id = $3 WHERE id = $1`, [P6.id, publicPhase.phase_id, publicPhase.state_id])
+  P6.documentId = (await pool.query(`INSERT INTO titulacion.documentos (proyecto_id, fase_id, nombre, tipo_documento, creado_por_usuario_id) VALUES ($1, $2, 'Documento final QA', 'DOCUMENTO_PUBLICO', $3) RETURNING id`, [P6.id, publicPhase.phase_id, P6.userId])).rows[0].id
+  const publicUpload = await (await expect(await uploadVersion(P6), 201, 'public-upload-no-round')).json()
+  assert.equal(publicUpload.message, 'Se registró la versión 1 del documento final. Administración programará la defensa pública.', 'public-upload-no-round: mensaje')
+  assert.equal((await tribunalRounds(P6.id, 'DOCUMENTO_PUBLICO')).length, 0, 'public-upload-no-round: no debe haber rondas')
+  const uploaded = await noticesOf(P6.id, 'DOCUMENTO_PUBLICO_SUBIDO')
+  for (const [label, userId] of [['tutor', tutor.userId], ['R1', r1.userId], ['R2', r2.userId], ['admin', adminId]]) {
+    assert.ok(uploaded.some((row) => row.usuario_id === userId && /V1/.test(row.mensaje)), `public-upload-no-round: aviso a ${label}`)
+  }
+  assert.equal(await stateOf(P6.id), 'EN_DOCUMENTO_PUBLICO', 'public-upload-no-round: estado')
+  await expect(await putSchedule(P6.id, 'PUBLIC', slot(4)), 200, 'public-upload-no-round: programar')
+  const publicRounds = await tribunalRounds(P6.id, 'DOCUMENTO_PUBLICO')
+  assert.ok(publicRounds.length === 1 && publicRounds[0].habilitar_con_defensa && !publicRounds[0].cerrada_en && publicRounds[0].reviews === 3, 'public-upload-no-round: ronda gateada creada al programar')
+  assert.ok((await noticesOf(P6.id, 'DEFENSA_PUBLICA_PROGRAMADA')).every((row) => /Formulario 4/.test(row.mensaje)), 'public-upload-no-round: Formulario 4')
+
+  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado, dictamen y programación con formularios del tribunal verificados.')
 } finally {
   await cleanup().catch((error) => { console.error(error); process.exitCode = 1 })
   const leftovers = await pool.query(

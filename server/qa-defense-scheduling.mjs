@@ -53,7 +53,7 @@ async function createAccount(client, { key, role, careerId }) {
     )
     accounts[key].studentId = student.rows[0].id
   }
-  if (role === 'TUTOR' || role === 'REVISOR') {
+  if (role === 'TUTOR' || role === 'REVISOR' || role === 'DAAP') {
     const teacher = await client.query(
       `INSERT INTO titulacion.docentes (usuario_id, carrera_id, codigo_docente, especialidad, activo)
        VALUES ($1, $2, $3, 'Pruebas automatizadas', true) RETURNING id`,
@@ -102,6 +102,7 @@ async function setup() {
     await createAccount(client, { key: 'Tutor', role: 'TUTOR', careerId: values.career_id })
     await createAccount(client, { key: 'ReviewerOne', role: 'REVISOR', careerId: values.career_id })
     await createAccount(client, { key: 'ReviewerTwo', role: 'REVISOR', careerId: values.career_id })
+    await createAccount(client, { key: 'Daap', role: 'DAAP', careerId: values.career_id })
     projects.A = await createProject(client, values, { code: `QA-DEF-${suffix}`, title: 'Proyecto QA de defensas', studentKey: 'Student' })
     await client.query(
       `INSERT INTO titulacion.asignaciones_proyecto
@@ -119,7 +120,22 @@ async function setup() {
        VALUES ($1, $2, 'Documento privado QA B', 'DOCUMENTO_PRIVADO', $3) RETURNING id`,
       [projects.B, values.private_phase_id, accounts.StudentB.userId],
     )
-    await insertVersion(client, documentB.rows[0].id, accounts.StudentB.userId, 'privado-qa-b.docx')
+    const versionB = await insertVersion(client, documentB.rows[0].id, accounts.StudentB.userId, 'privado-qa-b.docx')
+    // El documento privado de B ya fue aprobado por el DAAP (ronda DAAP cerrada), así que su defensa se puede programar.
+    const daapAssignmentB = await client.query(
+      `INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo)
+       VALUES ($1, $2, 'DAAP', $3, true) RETURNING id`,
+      [projects.B, accounts.Daap.teacherId, accounts.Admin.userId],
+    )
+    const daapRoundB = await client.query(
+      `INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, es_daap, cerrada_en)
+       VALUES ($1, $2, 1, $3, true, now()) RETURNING id`,
+      [versionB, values.private_phase_id, accounts.Admin.userId],
+    )
+    await client.query(
+      `INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, decidida_en) VALUES ($1, $2, 'APROBADO', now())`,
+      [daapRoundB.rows[0].id, daapAssignmentB.rows[0].id],
+    )
     // Proyecto C: documento privado sin versión y fase iniciada hace 1 día (recordatorio).
     projects.C = await createProject(client, values, { code: `QA-DEF-C-${suffix}`, title: 'Proyecto QA de defensas C', studentKey: 'StudentC' })
     await moveTo(client, projects.C, values.private_phase_id, values.private_state_id, 'QA: proyecto C habilitado para defensa privada.', '1 day')
@@ -258,6 +274,24 @@ const approvedPrivate = { decision: 'APROBADO', generalComment: 'Cumple la guía
 const observedPrivate = { decision: 'OBSERVADO', generalComment: 'Requiere ajustes.', observations: ['Ajustar la metodología.'], backgroundCriteria: privateCriteria('REGULAR') }
 const approvedPublic = { decision: 'APROBADO', generalComment: 'Ratificado.', observations: [], publicRatification: 'SI' }
 
+// Los formularios del tribunal se habilitan desde la hora de la defensa: se adelanta un minuto al pasado solo mientras dura el dictamen.
+async function atDefenseTime(projectId, action) {
+  const schedule = (await pool.query(
+    `SELECT s.id, s.fecha_hora FROM titulacion.defensas_programadas s
+     WHERE s.proyecto_id = $1
+       AND s.tipo = (SELECT CASE d.tipo_documento WHEN 'DOCUMENTO_PRIVADO' THEN 'PRIVADA' ELSE 'PUBLICA' END
+                     FROM titulacion.rondas_revision rr
+                     JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+                     JOIN titulacion.documentos d ON d.id = vd.documento_id
+                     WHERE d.proyecto_id = $1 AND rr.cerrada_en IS NULL AND NOT rr.es_daap
+                     LIMIT 1)`,
+    [projectId],
+  )).rows[0]
+  if (!schedule) return action()
+  await pool.query(`UPDATE titulacion.defensas_programadas SET fecha_hora = now() - interval '1 minute' WHERE id = $1`, [schedule.id])
+  try { return await action() } finally { await pool.query(`UPDATE titulacion.defensas_programadas SET fecha_hora = $2 WHERE id = $1`, [schedule.id, schedule.fecha_hora]) }
+}
+
 async function reviewerDecide(key, body, label, projectId = projects.A) {
   const type = key === 'ReviewerOne' ? 'REVISOR_1' : 'REVISOR_2'
   const pending = await pool.query(
@@ -266,9 +300,9 @@ async function reviewerDecide(key, body, label, projectId = projects.A) {
     [projectId, type],
   )
   assert.equal(pending.rows.length, 1, `${label}: debe existir exactamente una revisión pendiente`)
-  return expect(await fetch(`${apiUrl}/api/reviewer/reviews/${pending.rows[0].id}/decision`, json(cookies[key], body)), 200, label)
+  return atDefenseTime(projectId, async () => expect(await fetch(`${apiUrl}/api/reviewer/reviews/${pending.rows[0].id}/decision`, json(cookies[key], body)), 200, label))
 }
-const tutorDecide = (body, label, projectId = projects.A) => fetch(`${apiUrl}/api/tutor/projects/${projectId}/formulario2`, json(cookies.Tutor, body)).then((response) => expect(response, 200, label))
+const tutorDecide = (body, label, projectId = projects.A) => atDefenseTime(projectId, () => fetch(`${apiUrl}/api/tutor/projects/${projectId}/formulario2`, json(cookies.Tutor, body)).then((response) => expect(response, 200, label)))
 
 function uploadVersion(documentId, { name = 'documento-qa.docx', responses = null } = {}) {
   const body = new FormData()
@@ -304,7 +338,7 @@ async function calendar(from, to) {
 
 try {
   const catalog = await setup()
-  for (const key of ['Admin', 'Student', 'Tutor', 'ReviewerOne', 'ReviewerTwo']) await login(key)
+  for (const key of ['Admin', 'Student', 'Tutor', 'ReviewerOne', 'ReviewerTwo', 'Daap']) await login(key)
   const A = projects.A
   const B = projects.B
   const C = projects.C
@@ -337,18 +371,29 @@ try {
   assert.equal(listWithoutDocument.find((item) => item.projectId === B).documentUploaded, true, 'B ya entregó documento')
 
   // Caso 11 (D3): primera entrega abre la ronda y avisa a tutor y revisores, sin duplicado para el tutor.
-  await expect(await uploadVersion(privateDocumentId, { name: 'privado-qa.docx' }), 201, 'Primera entrega privada abre la ronda')
-  assertTeamNotices(await notices('DEFENSA_PRIVADA_ASIGNADA'), { count: 1, versionText: 'V1', kind: 'privada', label: 'Aviso V1 privado' })
-  assert.doesNotMatch((await notices('DEFENSA_PRIVADA_ASIGNADA'))[0].mensaje, /\(corrección\)/)
+  await expect(await uploadVersion(privateDocumentId, { name: 'privado-qa.docx' }), 201, 'Primera entrega privada queda pendiente del DAAP')
+  const pendingDaapNotices = await notices('DOCUMENTO_PRIVADO_PENDIENTE_DAAP')
+  for (const key of ['Tutor', 'ReviewerOne', 'ReviewerTwo']) assert.equal(pendingDaapNotices.filter((item) => item.usuario_id === accounts[key].userId).length, 1, `Aviso pendiente DAAP a ${key}`)
+  assert.equal((await notices('DEFENSA_PRIVADA_ASIGNADA')).length, 0, 'La carga privada ya no abre la ronda del tribunal ni avisa de ella')
   assert.equal((await notices('DOCUMENTO_ACTUALIZADO_TUTOR')).length, 0, 'El tutor no debe recibir el aviso genérico por el documento privado')
-  const studentDocuments = await expect(await getAs('Student', '/api/documents'), 200, 'Documentos con ronda privada abierta')
+  await expect(await fetch(`${apiUrl}/api/admin/projects/${A}/daap`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookies.Admin }, body: JSON.stringify({ daapId: accounts.Daap.teacherId }) }), 200, 'Asignación del DAAP abre su ronda')
+  const studentDocuments = await expect(await getAs('Student', '/api/documents'), 200, 'Documentos con ronda DAAP abierta')
   const privatePayload = (await studentDocuments.json()).documents.find((item) => item.id === privateDocumentId)
   assert.equal(privatePayload.reviewInProgress, true)
   assert.equal(privatePayload.canUploadVersion, false)
-  const blockedVersion = await expect(await uploadVersion(privateDocumentId, { name: 'privado-qa.docx' }), 409, 'Nueva versión bloqueada durante revisión privada')
-  assert.match((await blockedVersion.json()).message, /revisión en curso/)
+  await expect(await uploadVersion(privateDocumentId, { name: 'privado-qa.docx' }), 403, 'Nueva versión bloqueada mientras el DAAP revisa')
   const versionsAfterBlock = await pool.query('SELECT count(*)::int AS total FROM titulacion.versiones_documento WHERE documento_id = $1', [privateDocumentId])
   assert.equal(versionsAfterBlock.rows[0].total, 1, 'El rechazo no debe crear una segunda versión')
+  // El DAAP aprueba la versión por su API: recién entonces se puede programar la defensa privada.
+  const daapMatrix = (codes, value) => codes.map((code) => ({ code, value }))
+  const daapReview = (await (await expect(await getAs('Daap', '/api/daap/dashboard'), 200, 'Dashboard del DAAP')).json()).pendingReviews.find((item) => item.projectId === A)
+  await expect(await fetch(`${apiUrl}/api/daap/reviews/${daapReview.id}/decision`, json(cookies.Daap, {
+    decision: 'APROBADO',
+    generalComment: 'Cumple la guía.',
+    observations: [],
+    formatCriteria: daapMatrix(['TITULO', 'INDICE', 'ORDEN_GUIA', 'FORMATO', 'NUMERO_HOJAS', 'ETAPAS_INVESTIGACION', 'CRONOGRAMA', 'CITAS', 'REFERENCIAS', 'REDACCION'], 'SI'),
+    backgroundCriteria: daapMatrix(['PROBLEMA', 'JUSTIFICACION', 'FUENTES', 'ANALISIS_LITERATURA', 'PERSPECTIVA_TEORICA', 'VINCULO_TEORIA', 'VIABILIDAD_OBJETIVOS', 'COHERENCIA_OBJETIVOS', 'METODOLOGIA_PERTINENTE', 'METODOLOGIA_RESPONDE'], 'BUENO'),
+  })), 200, 'El DAAP aprueba el documento privado')
 
   // Criterios 2f y 4: cada payload entrega fase, estado y documentUploaded.
   const adminDetail = await (await expect(await getAs('Admin', `/api/admin/projects/${A}`), 200, 'Detalle administrativo de defensa privada')).json()
@@ -362,14 +407,14 @@ try {
   const tutorProject = (await (await expect(await getAs('Tutor', '/api/tutor/dashboard'), 200, 'Dashboard del tutor')).json()).projects.find((item) => item.projectId === A)
   assert.deepEqual([tutorProject.phaseCode, tutorProject.statusCode, tutorProject.defenses.private.documentUploaded], ['DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PRIVADO', true])
   const reviewerDashboard = await (await expect(await getAs('ReviewerOne', '/api/reviewer/dashboard'), 200, 'Dashboard del revisor')).json()
-  const reviewerReview = reviewerDashboard.pendingReviews.find((item) => item.projectId === A)
-  assert.deepEqual([reviewerReview.phaseCode, reviewerReview.statusCode, reviewerReview.defenses.private.documentUploaded], ['DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PRIVADO', true])
   const reviewerProject = reviewerDashboard.defenseProjects.find((item) => item.projectId === A)
   assert.deepEqual([reviewerProject.phaseCode, reviewerProject.statusCode, reviewerProject.defenses.private.documentUploaded], ['DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PRIVADO', true])
 
   // Programación válida de A y verificación de lo guardado.
   const privateSchedule = await expect(await putSchedule(A, 'PRIVATE', slot(0), 'Auditorio A'), 200, 'Programación de defensa privada')
   assert.match((await privateSchedule.json()).message, /notificó/i, 'La programación no informó las notificaciones')
+  const reviewerReview = (await (await expect(await getAs('ReviewerOne', '/api/reviewer/dashboard'), 200, 'Dashboard del revisor tras programar')).json()).pendingReviews.find((item) => item.projectId === A)
+  assert.deepEqual([reviewerReview.phaseCode, reviewerReview.statusCode, reviewerReview.defenses.private.documentUploaded], ['DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PRIVADO', true])
   const storedPrivate = await pool.query(
     `SELECT to_char(fecha_hora AT TIME ZONE 'America/La_Paz', 'YYYY-MM-DD HH24:MI') AS fecha_hora, lugar
      FROM titulacion.defensas_programadas WHERE proyecto_id = $1 AND tipo = 'PRIVADA'`,
@@ -389,7 +434,7 @@ try {
   const reviewerTwo = await (await expect(await getAs('ReviewerTwo', '/api/reviewer/dashboard'), 200, 'Notificación para segundo revisor')).json()
   assert.ok(reviewerTwo.notifications.some((item) => item.type === 'DEFENSA_PRIVADA_PROGRAMADA' && item.link === '/revisor/defensas-privada'), 'La notificación del segundo revisor no conduce a Defensas')
   const notificationLinks = await pool.query(`SELECT enlace FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'DEFENSA_PRIVADA_PROGRAMADA' ORDER BY enlace`, [A])
-  assert.deepEqual(notificationLinks.rows.map((item) => item.enlace), ['/revisor/defensas-privada', '/revisor/defensas-privada', '/student', '/tutor/defensas-privada'], 'Las notificaciones privadas no alcanzaron a todos los participantes')
+  assert.deepEqual(notificationLinks.rows.map((item) => item.enlace), ['/daap', '/revisor/defensas-privada', '/revisor/defensas-privada', '/student', '/tutor/defensas-privada'], 'Las notificaciones privadas no alcanzaron a todos los participantes')
 
   // Caso 3: B a T+1h59m choca con A (cualquier proyecto, cualquier lugar).
   const conflictResponse = await expect(await putSchedule(B, 'PRIVATE', slot(0, 119), 'Otro lugar'), 409, 'Choque de horario con A')
@@ -497,7 +542,7 @@ try {
     name: 'privado-qa-v2.docx',
     responses: observedDocuments.observations.map((item) => ({ id: item.id, response: 'Se ajustó la metodología en la nueva versión.' })),
   }), 201, 'Versión V2 corregida del documento privado')
-  const v2Notices = assertTeamNotices(await notices('DEFENSA_PRIVADA_ASIGNADA'), { count: 2, versionText: 'V2 (corrección)', kind: 'privada', label: 'Aviso V2 privado' })
+  const v2Notices = assertTeamNotices(await notices('DEFENSA_PRIVADA_ASIGNADA'), { count: 1, versionText: 'V2 (corrección)', kind: 'privada', label: 'Aviso V2 privado' })
   assert.ok(v2Notices.every((item) => /V2 \(corrección\)/.test(item.mensaje)))
   assert.equal((await notices('DOCUMENTO_ACTUALIZADO_TUTOR')).length, 0, 'La corrección privada tampoco duplica el aviso del tutor')
 
@@ -528,13 +573,16 @@ try {
   assert.equal(body.code, 'DEFENSE_DOCUMENT_MISSING')
   const publicDocumentId = (await pool.query(`SELECT id FROM titulacion.documentos WHERE proyecto_id = $1 AND tipo_documento = 'DOCUMENTO_PUBLICO' AND activo`, [A])).rows[0].id
   await expect(await uploadVersion(publicDocumentId, { name: 'final-qa.docx' }), 201, 'Entrega del documento final')
-  const publicTeam = assertTeamNotices(await notices('DEFENSA_PUBLICA_ASIGNADA'), { count: 1, versionText: 'V1', kind: 'pública', label: 'Aviso V1 público' })
-  assert.match(publicTeam[0].titulo, /Documento de defensa pública subido/)
+  const publicUploaded = await notices('DOCUMENTO_PUBLICO_SUBIDO')
+  for (const key of ['Tutor', 'ReviewerOne', 'ReviewerTwo']) assert.equal(publicUploaded.filter((item) => item.usuario_id === accounts[key].userId).length, 1, `Aviso de documento final subido a ${key}`)
+  assert.equal((await notices('DEFENSA_PUBLICA_ASIGNADA')).length, 0, 'La carga pública ya no abre la ronda ni avisa de ella')
+  assert.equal((await pool.query(`SELECT count(*)::int AS total FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1`, [publicDocumentId])).rows[0].total, 0, 'La carga pública no abre ronda')
   assert.equal((await notices('DOCUMENTO_ACTUALIZADO_TUTOR')).length, 0)
   const aPrivate = (await pool.query(`SELECT fecha_hora FROM titulacion.defensas_programadas WHERE proyecto_id = $1 AND tipo = 'PRIVADA'`, [A])).rows[0].fecha_hora
   const sameProjectConflict = await (await expect(await putSchedule(A, 'PUBLIC', shifted(aPrivate, 60)), 409, 'Choque con la otra defensa del mismo proyecto')).json()
   assert.deepEqual([sameProjectConflict.code, sameProjectConflict.conflict.projectId, sameProjectConflict.conflict.type], ['DEFENSE_TIME_CONFLICT', A, 'PRIVADA'])
   await expect(await putSchedule(A, 'PUBLIC', slot(1), 'Sala Magna'), 200, 'Programación de defensa pública')
+  assert.equal((await pool.query(`SELECT count(*)::int AS total FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1 AND rr.habilitar_con_defensa AND rr.cerrada_en IS NULL`, [publicDocumentId])).rows[0].total, 1, 'La programación pública crea la ronda del tribunal')
   const publicScheduledProject = (await (await expect(await getAs('Admin', '/api/admin/defenses/PUBLIC'), 200, 'Listado de defensas públicas programadas')).json()).projects.find((project) => project.projectId === A)
   assert.equal(publicScheduledProject?.location, 'Sala Magna', 'El listado no conserva el lugar de la defensa pública')
   assert.equal(publicScheduledProject.documentUploaded, true)

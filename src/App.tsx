@@ -99,6 +99,7 @@ type TutorAssignment = {
   reviewDecision: 'PENDIENTE' | 'APROBADO' | 'OBSERVADO' | 'RECHAZADO' | null
   reviewDocumentType?: string | null
   canReviewProfile: boolean
+  formAvailableFrom: string | null
   teamReviews: ReviewParticipant[]
 }
 type AppNotification = {
@@ -148,6 +149,7 @@ type ReviewerReview = {
   generalComment: string | null
   decidedAt: string | null
   canSubmit: boolean
+  formAvailableFrom: string | null
   profile: { documentId: string; type: string; versionId: string; filename: string; version: number; uploadedAt: string }
   observations: ReviewerObservation[]
   teamReviews: ReviewParticipant[]
@@ -201,6 +203,7 @@ type AdminDefenseProject = {
   scheduledAt: string | null
   location: string | null
   documentUploaded: boolean
+  daapStatus?: string | null
   isClosed: boolean
 }
 type AdminCalendarDefense = { projectId: string; code: string; title: string; students: string; type: 'PRIVADA' | 'PUBLICA'; scheduledAt: string; location: string; concluded: boolean }
@@ -1443,7 +1446,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
     }
     if (destination === '/tutor/proyectos') {
       const project = data.projects.find((item) => item.projectId === projectId)
-      if (project?.canReviewProfile && ['REVISION_TUTOR_ASIGNADA', 'REVISION_TUTOR_REASIGNADA', 'RECORDATORIO_REVISION_PENDIENTE', 'CORRECCION_PENDIENTE_REVISION', 'DEFENSA_PRIVADA_ASIGNADA', 'DEFENSA_PUBLICA_ASIGNADA'].includes(navigationTarget.type)) setSelectedEvaluation(project)
+      if (project?.canReviewProfile && !project.formAvailableFrom && ['REVISION_TUTOR_ASIGNADA', 'REVISION_TUTOR_REASIGNADA', 'RECORDATORIO_REVISION_PENDIENTE', 'CORRECCION_PENDIENTE_REVISION', 'DEFENSA_PRIVADA_ASIGNADA', 'DEFENSA_PUBLICA_ASIGNADA'].includes(navigationTarget.type)) setSelectedEvaluation(project)
       else setSelectedEvaluation(null)
       setView('projects')
       onNavigationHandled()
@@ -1531,7 +1534,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
       <div className="tutor-project-meta"><span><Icon name="user" />{project.students}</span><span><Icon name="clipboard" />{project.modality}</span><span><Icon name="check" />{project.phase} · {project.status}</span></div>
       <DefenseScheduleStatus defenses={project.defenses} />
       <ProjectPhaseTimeline inCard phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
-      <div className="tutor-project-footer"><div><small>Objetivo general</small><p>{project.generalObjective}</p></div>{project.profile && <a className="document-download tutor-document-link" href={`/api/tutor/documents/${project.profile.documentId}/download`}><Icon name="download" />{project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Documento final' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Documento privado' : 'Perfil'} V{project.profile.version}</a>}</div>{project.canReviewProfile && <div className="tutor-actions"><button className="primary-button" onClick={() => { setSelectedEvaluation(project); setFormatRatings({}); setBackgroundRatings({}); setPublicRatification(''); setEvaluationObservations('') }} type="button"><Icon name="clipboard" />{project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Evaluar Formulario 2'}</button></div>}
+      <div className="tutor-project-footer"><div><small>Objetivo general</small><p>{project.generalObjective}</p></div>{project.profile && <a className="document-download tutor-document-link" href={`/api/tutor/documents/${project.profile.documentId}/download`}><Icon name="download" />{project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Documento final' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Documento privado' : 'Perfil'} V{project.profile.version}</a>}</div>{project.canReviewProfile && <div className="tutor-actions"><button className="primary-button" disabled={Boolean(project.formAvailableFrom)} onClick={() => { setSelectedEvaluation(project); setFormatRatings({}); setBackgroundRatings({}); setPublicRatification(''); setEvaluationObservations('') }} type="button"><Icon name="clipboard" />{project.formAvailableFrom ? `Disponible desde ${formatDate(project.formAvailableFrom)}` : project.reviewDocumentType === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : project.reviewDocumentType === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Evaluar Formulario 2'}</button></div>}
     </article>
   }
 
@@ -1720,6 +1723,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       <ProjectPhaseTimeline inCard phaseCode={review.phaseCode} statusCode={review.statusCode} defenses={review.defenses} />
       <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small><a className="document-download reviewer-document-link" href={documentHref(review)}><Icon name="download" />V{review.profile.version} · Descargar</a></div></div>
       {review.decision !== 'PENDIENTE' && <div className={isObserved ? 'reviewer-result is-observed' : 'reviewer-result'}><strong>{isObserved ? `${review.observations.length} observación${review.observations.length === 1 ? '' : 'es'} registrada${review.observations.length === 1 ? '' : 's'}` : 'Dictamen emitido sin observaciones'}</strong>{review.generalComment && <p>{review.generalComment}</p>}</div>}
+      {showAction && !review.canSubmit && review.decision === 'PENDIENTE' && review.formAvailableFrom && <div className="tutor-actions"><button className="primary-button" disabled type="button"><Icon name="clipboard" />Disponible desde {formatDate(review.formAvailableFrom)}</button></div>}
       {showAction && review.canSubmit && <div className="tutor-actions"><button className="primary-button" onClick={() => openReview(review)} type="button"><Icon name="clipboard" />{isDaap ? 'Revisar documento privado' : review.profile.type === 'DOCUMENTO_PUBLICO' ? 'Evaluar defensa pública' : review.profile.type === 'DOCUMENTO_PRIVADO' ? 'Evaluar defensa privada' : 'Revisar perfil'}</button></div>}
     </article>
   }
@@ -2047,7 +2051,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
     </section>
     {isLoading ? <section className="documents-loading">Cargando…</section> : visibleProjects.length > 0 ? <div className="admin-defense-list">{visibleProjects.map((project) => <article className={project.scheduledAt ? 'admin-defense-card is-scheduled' : 'admin-defense-card is-pending'} key={project.projectId}>
       <div className="admin-defense-card-main"><div className="admin-project-top"><span className="tutor-code">{project.code}</span><span className="admin-defense-indicator">{project.scheduledAt ? 'Fecha establecida' : project.documentUploaded ? 'Fecha pendiente' : 'Documento pendiente'}</span></div><h2>{project.title}</h2><p>{project.students}</p><div className="admin-defense-meta"><span>{project.phase}</span><span>{project.status}</span></div>{project.scheduledAt ? <div className="admin-defense-date"><strong>{formatDate(project.scheduledAt)}</strong><span>{project.location}</span></div> : null}{!project.documentUploaded && <p className="admin-defense-missing-document" id={`defense-missing-${project.projectId}`}>Falta que el estudiante suba el documento. Para programar la defensa, el estudiante debe enviar su documento de defensa {defenseLabel}.</p>}</div>
-      <button aria-describedby={project.documentUploaded ? undefined : `defense-missing-${project.projectId}`} className="secondary-button" disabled={!project.documentUploaded} onClick={() => setSelectedProjectId(project.projectId)} type="button">{project.scheduledAt ? 'Gestionar programación' : 'Programar defensa'}</button>
+      {(() => { const awaitingDaap = kind === 'PRIVATE' && !project.scheduledAt && project.documentUploaded && !['APROBADO', 'NO_APLICA'].includes(project.daapStatus ?? ''); return <button aria-describedby={project.documentUploaded ? undefined : `defense-missing-${project.projectId}`} className="secondary-button" disabled={!project.documentUploaded || awaitingDaap} onClick={() => setSelectedProjectId(project.projectId)} type="button">{awaitingDaap ? 'Pendiente de aprobación DAAP' : project.scheduledAt ? 'Gestionar programación' : 'Programar defensa'}</button> })()}
     </article>)}</div> : <section className="tutor-empty"><Icon name="check" /><strong>No hay defensas en este filtro.</strong></section>}
     {selected && <div className="admin-defense-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !isSubmitting) setSelectedProjectId('') }}>
       <form aria-labelledby="defense-schedule-dialog-title" aria-modal="true" className="admin-operation-card admin-defense-editor admin-defense-modal" onMouseDown={(event) => event.stopPropagation()} onSubmit={(event) => void saveSchedule(event)} role="dialog">
