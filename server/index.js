@@ -2462,7 +2462,7 @@ app.get('/api/admin/users', requireAdministrator, async (request, response, next
       total: total.total + 1,
       active: total.active + (user.active ? 1 : 0),
       students: total.students + (user.roles.includes('ESTUDIANTE') ? 1 : 0),
-      staff: total.staff + (user.roles.some((item) => item === 'TUTOR' || item === 'REVISOR') ? 1 : 0),
+      staff: total.staff + (user.roles.some((item) => teacherRoleCodes.includes(item)) ? 1 : 0),
     }), { total: 0, active: 0, students: 0, staff: 0 })
 
     return response.json({

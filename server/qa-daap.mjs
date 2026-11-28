@@ -43,7 +43,19 @@ async function login(email) {
 const post = (path, body, cookie) => fetch(`${apiUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body) })
 const newUser = (email, roles, extra = {}) => ({ firstName: 'QA', lastName: 'DAAP', email, phone: '70000000', password, roles, active: true, ...extra })
 
+// Evita que el worker de producción envíe push o correo de avisos QA.
+async function cancelDeliveries() {
+  const notices = `SELECT id FROM titulacion.notificaciones WHERE usuario_id IN (SELECT id FROM titulacion.usuarios WHERE correo LIKE 'qa.daap.%')`
+  await pool.query(`UPDATE titulacion.entregas_notificaciones_push SET estado = 'CANCELADO', actualizada_en = now() WHERE estado IN ('PENDIENTE', 'PROCESANDO') AND notificacion_id IN (${notices})`)
+  await pool.query(`UPDATE titulacion.cola_correos_notificacion SET estado = 'CANCELADO' WHERE estado = 'PENDIENTE' AND notificacion_id IN (${notices})`)
+}
+
+async function activeRoles(userId) {
+  return (await pool.query(`SELECT r.codigo FROM titulacion.usuario_roles ur JOIN titulacion.roles r ON r.id = ur.rol_id WHERE ur.usuario_id = $1 AND ur.activo ORDER BY r.codigo`, [userId])).rows.map((row) => row.codigo)
+}
+
 async function cleanup() {
+  await cancelDeliveries()
   const ids = `SELECT id FROM titulacion.usuarios WHERE correo LIKE 'qa.daap.%'`
   await pool.query(`DELETE FROM titulacion.cola_correos_notificacion WHERE notificacion_id IN (SELECT id FROM titulacion.notificaciones WHERE usuario_id IN (${ids}))`)
   for (const table of ['auditoria', 'notificaciones', 'sesiones_usuario', 'usuario_roles', 'estudiantes', 'docentes']) {
@@ -74,6 +86,12 @@ try {
   assert.equal(switched.user.role, 'DAAP', 'roles-switch: el rol activo no cambió a DAAP')
   // roles-pending-teacher
   await expect(await post(`/api/admin/pending-teachers/${pendingId}/roles`, { roles: ['DAAP'] }, adminCookie), 200, 'roles-pending-teacher')
+  assert.ok((await activeRoles(pendingId)).includes('DAAP'), 'roles-pending-teacher: DAAP no quedó activo')
+  // roles-patch
+  const revisorEmail = `qa.daap.revisor.${suffix}@univalle.edu`
+  const revisorId = await createUser(revisorEmail, 'REVISOR', { teacher: true })
+  await expect(await fetch(`${apiUrl}/api/admin/users/${revisorId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: adminCookie }, body: JSON.stringify({ ...newUser(revisorEmail, ['REVISOR', 'DAAP']), password: '' }) }), 200, 'roles-patch')
+  assert.deepEqual(await activeRoles(revisorId), ['DAAP', 'REVISOR'], 'roles-patch: DAAP no quedó activo')
 
   console.log('QA DAAP aprobado: alta, bloqueos de estudiante y dominio, inicio de sesión, cambio de rol y docentes nuevos verificados.')
 } finally {
