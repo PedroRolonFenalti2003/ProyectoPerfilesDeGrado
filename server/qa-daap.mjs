@@ -45,7 +45,8 @@ const newUser = (email, roles, extra = {}) => ({ firstName: 'QA', lastName: 'DAA
 
 // Evita que el worker de producción envíe push o correo de avisos QA.
 async function cancelDeliveries() {
-  const notices = `SELECT id FROM titulacion.notificaciones WHERE usuario_id IN (SELECT id FROM titulacion.usuarios WHERE correo LIKE 'qa.daap.%')`
+  const notices = `SELECT id FROM titulacion.notificaciones WHERE usuario_id IN (SELECT id FROM titulacion.usuarios WHERE correo LIKE 'qa.daap.%')
+    OR proyecto_id IN (SELECT id FROM titulacion.proyectos WHERE codigo_seguimiento LIKE 'QA-DAAP-%')`
   await pool.query(`UPDATE titulacion.entregas_notificaciones_push SET estado = 'CANCELADO', actualizada_en = now() WHERE estado IN ('PENDIENTE', 'PROCESANDO') AND notificacion_id IN (${notices})`)
   await pool.query(`UPDATE titulacion.cola_correos_notificacion SET estado = 'CANCELADO' WHERE estado = 'PENDIENTE' AND notificacion_id IN (${notices})`)
 }
@@ -59,6 +60,7 @@ async function cleanup() {
   const projects = `SELECT id FROM titulacion.proyectos WHERE codigo_seguimiento LIKE 'QA-DAAP-%'`
   await pool.query(`DELETE FROM titulacion.auditoria WHERE proyecto_id IN (${projects})`)
   await pool.query(`DELETE FROM titulacion.notificaciones WHERE proyecto_id IN (${projects})`)
+  await pool.query(`DELETE FROM titulacion.observaciones WHERE revision_id IN (SELECT r.id FROM titulacion.revisiones r JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id IN (${projects}))`)
   await pool.query(`DELETE FROM titulacion.revisiones WHERE ronda_revision_id IN (SELECT rr.id FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id IN (${projects}))`)
   await pool.query(`DELETE FROM titulacion.rondas_revision WHERE version_documento_id IN (SELECT vd.id FROM titulacion.versiones_documento vd JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id IN (${projects}))`)
   for (const table of ['asignaciones_proyecto', 'historial_estados', 'documentos', 'proyecto_estudiantes']) {
@@ -171,7 +173,99 @@ try {
   assert.deepEqual(await notice(d2.userId, 'DAAP_REVISION_REASIGNADA'), ['/daap/pendientes'], 'reassign-transfer: notificación')
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.rondas_revision WHERE id = $1 AND cerrada_en IS NULL`, [round])).rows[0].n, 1, 'reassign-transfer: la ronda cambió')
 
-  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos y asignación por proyecto verificados.')
+  // ---- upload ----
+  const privateState = (await pool.query(`SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'EN_DOCUMENTO_PRIVADO'`)).rows[0].id
+  const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const makeProject = async (key, { daapTeacher = null, withVersion = false } = {}) => {
+    const email = `qa.daap.est${key}.${suffix}@univalle.edu`
+    const userId = await createUser(email, 'ESTUDIANTE')
+    const studentId = (await pool.query(`INSERT INTO titulacion.estudiantes (usuario_id, carrera_id, registro_universitario, activo) VALUES ($1, $2, $3, true) RETURNING id`, [userId, career.rows[0].id, `QA-DAAP-${key}-${suffix}`])).rows[0].id
+    const id = (await pool.query(
+      `INSERT INTO titulacion.proyectos (codigo_seguimiento, gestion_id, modalidad_id, fase_actual_id, estado_actual_id, titulo_tentativo, descripcion, objetivo_general, creado_por_usuario_id)
+       VALUES ($1, $2, $3, $4, $5, 'Proyecto QA DAAP carga', 'Proyecto temporal para QA de carga DAAP.', 'Verificar carga DAAP.', $6) RETURNING id`,
+      [`QA-DAAP-${key}-${suffix}`, cat.management_id, cat.modality_id, cat.phase_id, privateState, userId],
+    )).rows[0].id
+    await pool.query(`INSERT INTO titulacion.proyecto_estudiantes (proyecto_id, estudiante_id, es_responsable_principal) VALUES ($1, $2, true)`, [id, studentId])
+    await pool.query(
+      `INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo, respondida_en)
+       VALUES ($1, $2, 'TUTOR', $5, true, now()), ($1, $3, 'REVISOR_1', $5, true, null), ($1, $4, 'REVISOR_2', $5, true, null)`,
+      [id, tutor.id, r1.id, r2.id, adminId],
+    )
+    if (daapTeacher) await pool.query(`INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo) VALUES ($1, $2, 'DAAP', $3, true)`, [id, daapTeacher.id, adminId])
+    const documentId = (await pool.query(`INSERT INTO titulacion.documentos (proyecto_id, fase_id, nombre, tipo_documento, creado_por_usuario_id) VALUES ($1, $2, 'Documento privado QA', 'DOCUMENTO_PRIVADO', $3) RETURNING id`, [id, cat.phase_id, userId])).rows[0].id
+    let versionId = null
+    if (withVersion) versionId = (await pool.query(`INSERT INTO titulacion.versiones_documento (documento_id, numero_version, nombre_archivo, ruta_archivo, mime_type, tamano_bytes, hash_archivo, subido_por_usuario_id, comentario_entrega) VALUES ($1, 1, 'qa.docx', $2, $3, 10, $4, $5, 'QA') RETURNING id`, [documentId, `uploads/qa-daap/${key}-${suffix}.docx`, docxType, `${key}${suffix}`.padEnd(64, '0'), userId])).rows[0].id
+    return { id, userId, email, documentId, versionId, cookie: (await login(email)).cookie }
+  }
+  const uploadVersion = (project, responses = null) => {
+    const body = new FormData()
+    body.set('document', new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0])], { type: docxType }), 'documento-qa.docx')
+    if (responses) body.set('observationResponses', JSON.stringify(responses))
+    return fetch(`${apiUrl}/api/documents/${project.documentId}/versions`, { method: 'POST', headers: { Cookie: project.cookie }, body })
+  }
+  const stateOf = async (id) => (await pool.query(`SELECT ep.codigo FROM titulacion.proyectos p JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id WHERE p.id = $1`, [id])).rows[0].codigo
+  const noticesOf = async (id, type) => (await pool.query(`SELECT usuario_id, mensaje, enlace FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = $2`, [id, type])).rows
+  const roundsOf = async (id) => (await pool.query(`SELECT rr.id, rr.es_daap, rr.cerrada_en, vd.numero_version, (SELECT count(*)::int FROM titulacion.revisiones r WHERE r.ronda_revision_id = rr.id) AS reviews FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = $1 ORDER BY rr.numero_ronda`, [id])).rows
+  const bootstrapPrivate = async (project) => (await (await expect(await fetch(`${apiUrl}/api/student/bootstrap`, { headers: { Cookie: project.cookie } }), 200, 'bootstrap')).json()).project.defenses.private
+  const putDaap = (id, teacherId) => fetch(`${apiUrl}/api/admin/projects/${id}/daap`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: adminCookie }, body: JSON.stringify({ daapId: teacherId }) })
+
+  // upload-no-daap
+  const P1 = await makeProject('1')
+  await expect(await uploadVersion(P1), 201, 'upload-no-daap')
+  assert.equal(await stateOf(P1.id), 'PENDIENTE_APROBACION_DAAP', 'upload-no-daap: estado')
+  assert.equal((await roundsOf(P1.id)).length, 0, 'upload-no-daap: no debe haber rondas')
+  const pending1 = await noticesOf(P1.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')
+  assert.match(pending1.find((row) => row.usuario_id === adminId).mensaje, /Falta asignar DAAP/, 'upload-no-daap: aviso a admin')
+  assert.match(pending1.find((row) => row.usuario_id === P1.userId).mensaje, /pendiente de aprobación DAAP/, 'upload-no-daap: aviso al estudiante')
+  const noDaap = await bootstrapPrivate(P1)
+  assert.deepEqual([noDaap.daapStatus, noDaap.daapAssigned], ['PENDIENTE', false], 'upload-no-daap: payload')
+  // upload-blocked-while-pending
+  await expect(await uploadVersion(P1), 403, 'upload-blocked-while-pending')
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.versiones_documento WHERE documento_id = $1`, [P1.documentId])).rows[0].n, 1, 'upload-blocked-while-pending: versiones')
+  // assign-opens-round
+  const opened = await (await expect(await putDaap(P1.id, d.id), 200, 'assign-opens-round')).json()
+  assert.equal(opened.roundOpened, true, 'assign-opens-round: roundOpened')
+  const [daapRound, ...otherRounds] = await roundsOf(P1.id)
+  assert.ok(daapRound.es_daap && !daapRound.cerrada_en && daapRound.numero_version === 1 && daapRound.reviews === 1 && otherRounds.length === 0, 'assign-opens-round: ronda DAAP')
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.revisiones r JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id WHERE r.ronda_revision_id = $1 AND a.docente_id = $2 AND r.decision = 'PENDIENTE'`, [daapRound.id, d.id])).rows[0].n, 1, 'assign-opens-round: revisión del DAAP')
+  assert.match((await noticesOf(P1.id, 'DAAP_REVISION_ASIGNADA'))[0].mensaje, /V1/, 'assign-opens-round: aviso con V1')
+  assert.equal((await bootstrapPrivate(P1)).daapAssigned, true, 'assign-opens-round: daapAssigned')
+  // tutor-not-in-daap-round
+  const tutorCookie = (await login(tutor.email)).cookie
+  await expect(await post(`/api/tutor/projects/${P1.id}/formulario2`, { decision: 'APROBADO', generalComment: 'QA', observations: [] }, tutorCookie), 409, 'tutor-not-in-daap-round')
+  assert.equal((await roundsOf(P1.id))[0].reviews, 1, 'tutor-not-in-daap-round: la ronda DAAP debe seguir con 1 revisión')
+  // upload-with-daap
+  const P2 = await makeProject('2', { daapTeacher: d2 })
+  await expect(await uploadVersion(P2), 201, 'upload-with-daap')
+  const [round2, ...extra2] = await roundsOf(P2.id)
+  assert.ok(round2.es_daap && !round2.cerrada_en && round2.reviews === 1 && extra2.length === 0, 'upload-with-daap: ronda DAAP abierta')
+  const pending2 = await noticesOf(P2.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')
+  for (const [label, userId] of [['estudiante', P2.userId], ['tutor', tutor.userId], ['R1', r1.userId], ['R2', r2.userId], ['admin', adminId]]) {
+    assert.equal(pending2.filter((row) => row.usuario_id === userId).length, 1, `upload-with-daap: aviso a ${label}`)
+  }
+  assert.ok(pending2.every((row) => /V1/.test(row.mensaje)), 'upload-with-daap: V1 en cada aviso')
+  assert.doesNotMatch(pending2.find((row) => row.usuario_id === adminId).mensaje, /Falta asignar DAAP/, 'upload-with-daap: admin sin falta')
+  // locked-after-approval
+  await pool.query(`UPDATE titulacion.revisiones SET decision = 'APROBADO', decidida_en = now() WHERE ronda_revision_id = $1`, [round2.id])
+  await pool.query(`UPDATE titulacion.rondas_revision SET cerrada_en = now() WHERE id = $1`, [round2.id])
+  await pool.query(`INSERT INTO titulacion.historial_estados (proyecto_id, estado_nuevo_id, fase_nueva_id, cambiado_por_usuario_id, motivo) VALUES ($1, $2, $3, $4, 'QA: editable de nuevo')`, [P2.id, privateState, cat.phase_id, adminId])
+  const locked = await expect(await uploadVersion(P2), 409, 'locked-after-approval')
+  assert.equal((await locked.json()).code, 'DAAP_APPROVED_LOCKED', 'locked-after-approval: code')
+  const listed = (await (await expect(await fetch(`${apiUrl}/api/documents`, { headers: { Cookie: P2.cookie } }), 200, 'locked-after-approval: lista')).json()).documents.find((item) => item.id === P2.documentId)
+  assert.equal(listed.canUploadVersion, false, 'locked-after-approval: canUploadVersion')
+  // tribunal-correction
+  const P3 = await makeProject('3', { withVersion: true })
+  const round3 = (await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, cerrada_en) VALUES ($1, $2, 1, $3, now()) RETURNING id`, [P3.versionId, cat.phase_id, adminId])).rows[0].id
+  const review3 = (await pool.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, decidida_en) SELECT $1, id, 'OBSERVADO', now() FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $2 AND tipo IN ('TUTOR', 'REVISOR_1', 'REVISOR_2') ORDER BY tipo LIMIT 1 RETURNING id`, [round3, P3.id])).rows[0].id
+  await pool.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, decidida_en) SELECT $1, id, 'APROBADO', now() FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $2 AND tipo IN ('TUTOR', 'REVISOR_1', 'REVISOR_2') AND id NOT IN (SELECT asignacion_proyecto_id FROM titulacion.revisiones WHERE id = $3)`, [round3, P3.id, review3])
+  const observation = (await pool.query(`INSERT INTO titulacion.observaciones (revision_id, numero, detalle) VALUES ($1, 1, 'Ajustar la metodología.') RETURNING id`, [review3])).rows[0].id
+  await expect(await uploadVersion(P3, [{ id: observation, response: 'Se corrigió la metodología.' }]), 201, 'tribunal-correction')
+  const rounds3 = await roundsOf(P3.id)
+  const reopened = rounds3.find((row) => !row.cerrada_en)
+  assert.ok(reopened && !reopened.es_daap && reopened.reviews === 3 && rounds3.length === 2, 'tribunal-correction: ronda del tribunal con 3 revisiones')
+  assert.notEqual(await stateOf(P3.id), 'PENDIENTE_APROBACION_DAAP', 'tribunal-correction: no debe pasar por DAAP')
+
+  console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto y carga del documento privado verificados.')
 } finally {
   await cleanup().catch((error) => { console.error(error); process.exitCode = 1 })
   const leftovers = await pool.query(

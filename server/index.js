@@ -774,6 +774,8 @@ function defenseSchedulesPayload(row) {
       scheduledAt: row.defensa_privada_en ?? null,
       location: row.defensa_privada_lugar ?? null,
       documentUploaded: Boolean(row.documento_privado_subido),
+      daapStatus: row.daap_estado ?? null,
+      daapAssigned: Boolean(row.daap_asignado),
     },
     public: {
       available: availability.publicAvailable,
@@ -786,14 +788,61 @@ function defenseSchedulesPayload(row) {
 
 // Documento "subido" = documento activo del tipo con al menos una versión (el documento se crea vacío al cambiar de fase).
 function defenseDocumentsJoin(projectAlias) {
+  const privateRounds = `FROM titulacion.rondas_revision rr
+        JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+        JOIN titulacion.documentos pd ON pd.id = vd.documento_id
+        WHERE pd.proyecto_id = ${projectAlias}.id AND pd.activo AND pd.tipo_documento = 'DOCUMENTO_PRIVADO'`
+  // daap_estado: NULL sin versión; APROBADO; decisión de la última ronda DAAP; NO_APLICA (legado: ronda del tribunal sin DAAP); PENDIENTE (subido sin ronda).
   return `LEFT JOIN LATERAL (
-    SELECT bool_or(d.tipo_documento = 'DOCUMENTO_PRIVADO') AS documento_privado_subido,
-           bool_or(d.tipo_documento = 'DOCUMENTO_PUBLICO') AS documento_publico_subido
-    FROM titulacion.documentos d
-    WHERE d.proyecto_id = ${projectAlias}.id AND d.activo
-      AND d.tipo_documento IN ('DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
-      AND EXISTS (SELECT 1 FROM titulacion.versiones_documento v WHERE v.documento_id = d.id)
+    SELECT docs.documento_privado_subido, docs.documento_publico_subido,
+      CASE
+        WHEN NOT COALESCE(docs.documento_privado_subido, false) THEN NULL
+        WHEN EXISTS (SELECT 1 ${privateRounds} AND rr.es_daap
+                       AND EXISTS (SELECT 1 FROM titulacion.revisiones r WHERE r.ronda_revision_id = rr.id AND r.decision = 'APROBADO')) THEN 'APROBADO'
+        WHEN EXISTS (SELECT 1 ${privateRounds} AND rr.es_daap)
+          THEN (SELECT r.decision::text FROM titulacion.revisiones r
+                WHERE r.ronda_revision_id = (SELECT rr.id ${privateRounds} AND rr.es_daap ORDER BY rr.fecha_solicitud DESC LIMIT 1)
+                LIMIT 1)
+        WHEN EXISTS (SELECT 1 ${privateRounds} AND NOT rr.es_daap) THEN 'NO_APLICA'
+        ELSE 'PENDIENTE'
+      END AS daap_estado,
+      EXISTS (SELECT 1 FROM titulacion.asignaciones_proyecto da
+              WHERE da.proyecto_id = ${projectAlias}.id AND da.tipo = 'DAAP' AND da.activo AND da.fecha_fin IS NULL) AS daap_asignado
+    FROM (
+      SELECT bool_or(d.tipo_documento = 'DOCUMENTO_PRIVADO') AS documento_privado_subido,
+             bool_or(d.tipo_documento = 'DOCUMENTO_PUBLICO') AS documento_publico_subido
+      FROM titulacion.documentos d
+      WHERE d.proyecto_id = ${projectAlias}.id AND d.activo
+        AND d.tipo_documento IN ('DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
+        AND EXISTS (SELECT 1 FROM titulacion.versiones_documento v WHERE v.documento_id = d.id)
+    ) docs
   ) defense_documents ON true`
+}
+
+async function privateDaapStatus(databaseClient, projectId) {
+  const result = await databaseClient.query(
+    `SELECT defense_documents.daap_estado FROM titulacion.proyectos p ${defenseDocumentsJoin('p')} WHERE p.id = $1`,
+    [projectId],
+  )
+  return result.rows[0]?.daap_estado ?? null
+}
+
+// Modo de la próxima carga del documento privado según su ronda más reciente.
+async function privateUploadMode(databaseClient, documentId) {
+  const latest = await databaseClient.query(
+    `SELECT rr.es_daap, rr.cerrada_en,
+            EXISTS (SELECT 1 FROM titulacion.revisiones r WHERE r.ronda_revision_id = rr.id AND r.decision = 'APROBADO') AS aprobada
+     FROM titulacion.rondas_revision rr
+     JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+     WHERE vd.documento_id = $1
+     ORDER BY rr.fecha_solicitud DESC
+     LIMIT 1`,
+    [documentId],
+  )
+  const round = latest.rows[0]
+  if (!round) return 'DAAP'
+  if (!round.es_daap) return 'TRIBUNAL_CORRECTION'
+  return round.aprobada ? 'DAAP_APPROVED_LOCKED' : 'DAAP'
 }
 
 function defenseTypeFromRequest(value) {
@@ -953,7 +1002,7 @@ export async function runPendingReviewReminders({ databaseClient = null } = {}) 
         type: 'RECORDATORIO_REVISION_PENDIENTE',
         title: 'Recordatorio de revisión pendiente',
         message: `Han pasado más de dos días desde que se habilitó la ronda ${review.numero_ronda} del proyecto ${review.codigo_seguimiento}. Ingresa y registra tu dictamen.`,
-        link: isTutor ? '/tutor/proyectos' : '/revisor/pendientes',
+        link: isTutor ? '/tutor/proyectos' : review.assignment_type === 'DAAP' ? '/daap/pendientes' : '/revisor/pendientes',
       })
     }
     await client.query('COMMIT')
@@ -1158,6 +1207,140 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
     detail: { documentId, versionId, reviewAssignments: participants.map((item) => item.assignment_id) },
   })
   return { scheduled: true, roundId: round.rows[0].id }
+}
+
+async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, links, emailStudent = false }) {
+  const recipients = new Map()
+  const add = (rows, audience) => {
+    for (const row of rows) {
+      if (!recipients.has(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, student: audience === 'STUDENT' })
+    }
+  }
+  const teachers = (assignmentTypes) => databaseClient.query(
+    `SELECT DISTINCT teacher.usuario_id, u.correo
+     FROM titulacion.asignaciones_proyecto a
+     JOIN titulacion.docentes teacher ON teacher.id = a.docente_id
+     JOIN titulacion.usuarios u ON u.id = teacher.usuario_id AND u.activo
+     WHERE a.proyecto_id = $1 AND a.tipo = ANY($2::titulacion.tipo_asignacion[]) AND a.activo AND a.fecha_fin IS NULL`,
+    [projectId, assignmentTypes],
+  )
+  if (audiences.includes('STUDENT')) {
+    add((await databaseClient.query(
+      `SELECT e.usuario_id, u.correo
+       FROM titulacion.proyecto_estudiantes pe
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios u ON u.id = e.usuario_id AND u.activo
+       WHERE pe.proyecto_id = $1 AND pe.activo`,
+      [projectId],
+    )).rows, 'STUDENT')
+  }
+  if (audiences.includes('TUTOR')) add((await teachers(['TUTOR'])).rows, 'TUTOR')
+  if (audiences.includes('REVIEWERS')) add((await teachers(['REVISOR_1', 'REVISOR_2'])).rows, 'REVIEWERS')
+  if (audiences.includes('DAAP')) add((await teachers(['DAAP'])).rows, 'DAAP')
+  if (audiences.includes('ADMINS')) {
+    add((await databaseClient.query(
+      `SELECT DISTINCT u.id AS usuario_id, u.correo
+       FROM titulacion.usuarios u
+       JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
+       JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo AND r.codigo = 'ADMINISTRADOR'
+       WHERE u.activo`,
+    )).rows, 'ADMINS')
+  }
+  for (const recipient of recipients.values()) {
+    await createNotification(databaseClient, {
+      userId: recipient.usuario_id,
+      recipientEmail: recipient.correo,
+      projectId,
+      type,
+      title,
+      message,
+      link: recipient.link,
+      queueEmail: emailStudent && recipient.student,
+    })
+  }
+}
+
+// Abre la ronda del DAAP (solo él revisa) sobre la versión del documento privado.
+async function openDaapRound(databaseClient, { project, documentId, versionId, versionNumber, assignment, session }) {
+  const catalog = await databaseClient.query(`SELECT id FROM titulacion.fases WHERE codigo = 'DOCUMENTO_PRIVADO' AND activa`)
+  if (!catalog.rows[0]) throw new Error('Falta la fase DOCUMENTO_PRIVADO.')
+  const previous = await databaseClient.query(
+    `SELECT COALESCE(max(rr.numero_ronda), 0)::int AS round_number
+     FROM titulacion.rondas_revision rr
+     JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+     WHERE vd.documento_id = $1`,
+    [documentId],
+  )
+  const round = await databaseClient.query(
+    `INSERT INTO titulacion.rondas_revision
+       (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, es_daap, habilitar_con_defensa)
+     VALUES ($1, $2, $3, $4, true, false)
+     RETURNING id`,
+    [versionId, catalog.rows[0].id, previous.rows[0].round_number + 1, session.usuario_id],
+  )
+  await databaseClient.query(
+    `INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id) VALUES ($1, $2)`,
+    [round.rows[0].id, assignment.id],
+  )
+  await createNotification(databaseClient, {
+    userId: assignment.usuario_id,
+    projectId: project.id,
+    type: 'DAAP_REVISION_ASIGNADA',
+    title: 'Documento de defensa privada pendiente de tu aprobación',
+    message: `Tienes pendiente la aprobación del documento de defensa privada V${versionNumber} del proyecto ${project.codigo_seguimiento}.`,
+    link: '/daap/pendientes',
+  })
+  await recordAudit(databaseClient, session, {
+    projectId: project.id,
+    action: 'ABRIR_RONDA_DAAP',
+    entity: 'rondas_revision',
+    entityId: round.rows[0].id,
+    detail: { documentId, versionId, assignmentId: assignment.id },
+  })
+  return round.rows[0].id
+}
+
+// El documento privado espera al DAAP: el proyecto queda en PENDIENTE_APROBACION_DAAP y, si ya hay DAAP, se abre su ronda.
+async function scheduleDaapReview(databaseClient, { project, documentId, versionId, versionNumber, session }) {
+  const catalog = await databaseClient.query(
+    `SELECT (SELECT id FROM titulacion.fases WHERE codigo = 'DOCUMENTO_PRIVADO' AND activa) AS phase_id,
+            (SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'PENDIENTE_APROBACION_DAAP') AS state_id`,
+  )
+  if (!catalog.rows[0].phase_id || !catalog.rows[0].state_id) throw new Error('Faltan catálogos para la aprobación DAAP.')
+  await recordProjectStatus(databaseClient, {
+    projectId: project.id,
+    previousStateId: project.estado_actual_id,
+    nextStateId: catalog.rows[0].state_id,
+    previousPhaseId: project.fase_actual_id,
+    nextPhaseId: catalog.rows[0].phase_id,
+    userId: session.usuario_id,
+    reason: `Documento para defensa privada V${versionNumber} pendiente de aprobación DAAP.`,
+  })
+  const assignment = await activeDaapAssignment(databaseClient, project.id)
+  const roundId = assignment
+    ? await openDaapRound(databaseClient, { project, documentId, versionId, versionNumber, assignment, session })
+    : null
+  const message = `Tu documento V${versionNumber} quedó pendiente de aprobación DAAP. La defensa privada no se puede programar hasta que el DAAP lo apruebe.`
+  const base = {
+    projectId: project.id,
+    type: 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP',
+    title: 'Documento privado pendiente de aprobación DAAP',
+  }
+  await notifyProjectParticipants(databaseClient, { ...base, audiences: ['STUDENT'], message, links: { STUDENT: '/documentos' } })
+  const staffMessage = `El documento V${versionNumber} de ${project.codigo_seguimiento} quedó pendiente de aprobación DAAP. La defensa privada no se puede programar hasta que el DAAP lo apruebe.`
+  await notifyProjectParticipants(databaseClient, {
+    ...base,
+    audiences: ['TUTOR', 'REVIEWERS'],
+    message: staffMessage,
+    links: { TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor' },
+  })
+  await notifyProjectParticipants(databaseClient, {
+    ...base,
+    audiences: ['ADMINS'],
+    message: `${staffMessage}${assignment ? '' : ' Falta asignar DAAP.'}`,
+    links: { ADMINS: '/admin' },
+  })
+  return { scheduled: Boolean(assignment), roundId, reason: assignment ? null : 'daap-missing' }
 }
 
 async function schedulePublicDefenseReview(databaseClient, { project, documentId, versionId, versionNumber, session }) {
@@ -3511,7 +3694,7 @@ app.get('/api/admin/defenses/:defenseType', requireAdministrator, async (request
               ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
               students.nombres_estudiantes,
               schedule.fecha_hora AS defensa_en, schedule.lugar AS defensa_lugar,
-              defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
+              defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado
        FROM titulacion.proyectos p
        JOIN titulacion.fases f ON f.id = p.fase_actual_id
        JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
@@ -3618,7 +3801,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
               f.codigo AS fase_codigo, f.nombre AS fase_nombre,
               ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado
        FROM titulacion.proyectos p
        JOIN titulacion.gestiones g ON g.id = p.gestion_id
        JOIN titulacion.modalidades_titulacion m ON m.id = p.modalidad_id
@@ -3873,6 +4056,38 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
     }
 
     const change = await replaceProjectAssignment(databaseClient, { project, type: 'DAAP', staff: daap, assignedByUserId: request.session.usuario_id })
+    // Si el documento privado esperaba al DAAP sin ronda abierta, la ronda se abre ahora.
+    let roundOpened = false
+    if (project.estado_codigo === 'PENDIENTE_APROBACION_DAAP') {
+      const pending = await databaseClient.query(
+        `SELECT d.id AS document_id, vd.id AS version_id, vd.numero_version
+         FROM titulacion.documentos d
+         JOIN LATERAL (
+           SELECT id, numero_version FROM titulacion.versiones_documento
+           WHERE documento_id = d.id ORDER BY numero_version DESC LIMIT 1
+         ) vd ON true
+         WHERE d.proyecto_id = $1 AND d.activo AND d.tipo_documento = 'DOCUMENTO_PRIVADO'
+           AND NOT EXISTS (
+             SELECT 1 FROM titulacion.rondas_revision rr
+             JOIN titulacion.versiones_documento v ON v.id = rr.version_documento_id
+             WHERE v.documento_id = d.id AND rr.cerrada_en IS NULL
+           )
+         ORDER BY d.creado_en DESC
+         LIMIT 1`,
+        [projectId],
+      )
+      if (pending.rows[0]) {
+        await openDaapRound(databaseClient, {
+          project,
+          documentId: pending.rows[0].document_id,
+          versionId: pending.rows[0].version_id,
+          versionNumber: pending.rows[0].numero_version,
+          assignment: await activeDaapAssignment(databaseClient, projectId),
+          session: request.session,
+        })
+        roundOpened = true
+      }
+    }
     await recordAudit(databaseClient, request.session, {
       projectId,
       action: 'ASIGNAR_DAAP',
@@ -3883,7 +4098,7 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
     return response.json({
       message: change.changed ? 'El DAAP del proyecto fue asignado.' : 'Ese docente ya es el DAAP del proyecto.',
       changed: Number(change.changed),
-      roundOpened: false, // La Tarea 3 conecta openDaapRound.
+      roundOpened,
     })
   } catch (error) {
     await databaseClient.query('ROLLBACK').catch(() => undefined)
@@ -4524,7 +4739,7 @@ app.get('/api/tutor/dashboard', requireTutor, async (request, response, next) =>
              profile.numero_version, profile.subida_en,
              current_review.revision_id, current_review.decision AS review_decision,
              defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-             defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
+             defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado,
              COALESCE(review_summary.items, '[]'::json) AS team_reviews
       FROM titulacion.asignaciones_proyecto a
       JOIN titulacion.proyectos p ON p.id = a.proyecto_id
@@ -4571,7 +4786,7 @@ app.get('/api/tutor/dashboard', requireTutor, async (request, response, next) =>
         JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
         JOIN titulacion.documentos d ON d.id = vd.documento_id AND d.tipo_documento IN ('PERFIL_PROYECTO', 'DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
         JOIN titulacion.revisiones r ON r.ronda_revision_id = rr.id AND r.asignacion_proyecto_id = a.id
-        WHERE d.proyecto_id = p.id AND rr.cerrada_en IS NULL
+        WHERE d.proyecto_id = p.id AND rr.cerrada_en IS NULL AND NOT rr.es_daap
         ORDER BY rr.numero_ronda DESC
         LIMIT 1
       ) current_review ON true
@@ -4596,7 +4811,7 @@ app.get('/api/tutor/dashboard', requireTutor, async (request, response, next) =>
             FROM titulacion.rondas_revision latest_round
             JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest_round.version_documento_id
             JOIN titulacion.documentos latest_document ON latest_document.id = latest_version.documento_id
-            WHERE latest_document.proyecto_id = p.id
+            WHERE latest_document.proyecto_id = p.id AND NOT latest_round.es_daap
               AND latest_document.tipo_documento IN ('PERFIL_PROYECTO', 'DOCUMENTO_PRIVADO', 'DOCUMENTO_PUBLICO')
             ORDER BY (latest_round.cerrada_en IS NULL) DESC, latest_round.fecha_solicitud DESC
             LIMIT 1
@@ -4865,8 +5080,8 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     await databaseClient.query('BEGIN')
     const selected = await databaseClient.query(
       `SELECT a.id AS assignment_id, p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo, p.estado_actual_id, p.fase_actual_id,
-              (SELECT rr.id FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS round_id,
-              (SELECT d.tipo_documento FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS document_type
+              (SELECT rr.id FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS round_id,
+              (SELECT d.tipo_documento FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS document_type
        FROM titulacion.asignaciones_proyecto a JOIN titulacion.proyectos p ON p.id = a.proyecto_id JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
        WHERE a.proyecto_id = $1 AND a.docente_id = $2 AND a.tipo = 'TUTOR' AND a.activo AND a.fecha_fin IS NULL AND ep.codigo IN ('EN_REVISION', 'PENDIENTE_APROBACION', 'EN_DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PUBLICO')
        FOR UPDATE OF a, p`, [projectId, request.session.docente_id])
@@ -4991,7 +5206,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
               version.nombre_archivo, version.subida_en,
               students.nombres_estudiantes, students.registros_estudiantes,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado,
               COALESCE(observations.items, '[]'::json) AS observations,
               COALESCE(team.items, '[]'::json) AS team_reviews
        FROM titulacion.revisiones r
@@ -5073,7 +5288,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
               ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
               students.nombres_estudiantes,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado
        FROM titulacion.asignaciones_proyecto a
        JOIN titulacion.proyectos p ON p.id = a.proyecto_id
        JOIN titulacion.fases f ON f.id = p.fase_actual_id
@@ -5123,7 +5338,7 @@ app.get('/api/reviewer/dashboard', requireReviewer, async (request, response, ne
       defenses: review.assignment_active && !review.assignment_finished_at
         ? defenseSchedulesPayload(review)
         : {
-            private: { available: false, scheduledAt: null, location: null, documentUploaded: Boolean(review.documento_privado_subido) },
+            private: { available: false, scheduledAt: null, location: null, documentUploaded: Boolean(review.documento_privado_subido), daapStatus: review.daap_estado ?? null, daapAssigned: Boolean(review.daap_asignado) },
             public: { available: false, scheduledAt: null, location: null, documentUploaded: Boolean(review.documento_publico_subido) },
           },
       students: review.nombres_estudiantes ?? 'Estudiante no disponible',
@@ -5481,7 +5696,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
                 m.nombre AS modalidad_nombre, f.nombre AS fase_nombre, f.codigo AS fase_codigo,
                 ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
                 defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-                defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
+                defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado,
                 (
                   f.codigo = 'REGISTRO'
                   AND ep.codigo = 'REGISTRADO'
@@ -5600,7 +5815,7 @@ app.get('/api/student/overview', requireStudent, async (request, response, next)
               m.nombre AS modalidad_nombre, f.nombre AS fase_nombre, f.codigo AS fase_codigo,
               ep.nombre AS estado_nombre, ep.codigo AS estado_codigo,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido,
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado,
               (
                 f.codigo = 'REGISTRO'
                 AND ep.codigo = 'REGISTRADO'
@@ -5995,6 +6210,11 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
       observationsByDocument.set(observation.documento_id, current)
     }
 
+    const lockedDocuments = new Set()
+    for (const document of documents.rows) {
+      if (document.tipo_documento === 'DOCUMENTO_PRIVADO' && await privateUploadMode(pool, document.id) === 'DAAP_APPROVED_LOCKED') lockedDocuments.add(document.id)
+    }
+
     return response.json({
       documents: documents.rows.map((document) => ({
         id: document.id,
@@ -6005,7 +6225,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
         phase: document.fase_nombre,
         status: document.estado_nombre,
         reviewInProgress: document.revision_en_curso,
-        canUploadVersion: !document.revision_en_curso && document.permite_edicion_estudiante && (
+        canUploadVersion: !document.revision_en_curso && !lockedDocuments.has(document.id) && document.permite_edicion_estudiante && (
           (document.tipo_documento === 'PERFIL_PROYECTO' && document.fase_codigo === 'REGISTRO' && !documentSuperseded(document))
           || (document.tipo_documento === 'DOCUMENTO_PRIVADO' && document.fase_codigo === 'DOCUMENTO_PRIVADO' && !documentSuperseded(document))
           || (document.tipo_documento === 'DOCUMENTO_PUBLICO' && document.fase_codigo === 'DOCUMENTO_PUBLICO' && !documentSuperseded(document))
@@ -6089,6 +6309,11 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
     if (!selected) {
       await databaseClient.query('ROLLBACK')
       return response.status(404).json({ message: 'El documento no pertenece a tu proyecto.' })
+    }
+    const privateMode = selected.tipo_documento === 'DOCUMENTO_PRIVADO' ? await privateUploadMode(databaseClient, selected.id) : null
+    if (privateMode === 'DAAP_APPROVED_LOCKED') {
+      await databaseClient.query('ROLLBACK')
+      return response.status(409).json({ code: 'DAAP_APPROVED_LOCKED', message: 'El DAAP ya aprobó este documento; la versión aprobada es la que se defiende.' })
     }
     if (!selected.permite_edicion_estudiante) {
       await databaseClient.query('ROLLBACK')
@@ -6247,7 +6472,7 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
         session: request.session,
       })
       : selected.tipo_documento === 'DOCUMENTO_PRIVADO'
-      ? await schedulePrivateDefenseReview(databaseClient, {
+      ? await (privateMode === 'DAAP' ? scheduleDaapReview : schedulePrivateDefenseReview)(databaseClient, {
         project,
         documentId: selected.id,
         versionId: inserted.rows[0].version_id,
@@ -6263,7 +6488,9 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
       })
     await databaseClient.query('COMMIT')
     return response.status(201).json({
-      message: correctionReview.scheduled
+      message: privateMode === 'DAAP'
+        ? `Se registró la versión ${inserted.rows[0].numero_version} y quedó pendiente de aprobación DAAP.`
+        : correctionReview.scheduled
         ? selected.tipo_documento === 'DOCUMENTO_PUBLICO'
           ? `Documento final V${inserted.rows[0].numero_version} enviado al tutor y a los dos revisores para defensa pública.`
           : selected.tipo_documento === 'DOCUMENTO_PRIVADO'
