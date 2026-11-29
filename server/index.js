@@ -6119,7 +6119,10 @@ app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', re
 function versionReviewStatus(rounds) {
   if (!rounds.length) return 'SIN_REVISION'
   if (rounds.some((round) => !round.closedAt)) return 'PENDIENTE'
-  const latest = rounds.reduce((a, b) => (new Date(b.closedAt) > new Date(a.closedAt) ? b : a))
+  // Una ronda cerrada sin dictámenes o con alguno PENDIENTE (anulación, datos legados) no cuenta como revisada.
+  const reviewed = rounds.filter((round) => round.decisions.length > 0 && !round.decisions.includes('PENDIENTE'))
+  if (!reviewed.length) return 'SIN_REVISION'
+  const latest = reviewed.reduce((a, b) => (new Date(b.closedAt) > new Date(a.closedAt) ? b : a))
   return latest.decisions.some((decision) => decision === 'OBSERVADO' || decision === 'RECHAZADO') ? 'OBSERVADA' : 'APROBADA'
 }
 
@@ -6332,13 +6335,13 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
        JOIN titulacion.usuarios reviewer ON reviewer.id = teacher.usuario_id
        LEFT JOIN titulacion.observaciones o ON o.revision_id = r.id
        WHERE d.proyecto_id = $1
-         AND d.tipo_documento = $2
+         AND d.tipo_documento = $2 AND d.activo
          AND r.decision IN ('OBSERVADO', 'RECHAZADO')
          AND rr.id = (
            SELECT latest.id FROM titulacion.rondas_revision latest
            JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
            WHERE latest_version.documento_id = d.id AND latest.cerrada_en IS NOT NULL
-           ORDER BY latest.cerrada_en DESC LIMIT 1
+           ORDER BY latest.cerrada_en DESC, latest.numero_ronda DESC LIMIT 1
          )
        ORDER BY rr.numero_ronda DESC, a.tipo, o.numero`,
       [projectRow.id, { REGISTRO: 'PERFIL_PROYECTO', DOCUMENTO_PRIVADO: 'DOCUMENTO_PRIVADO', DOCUMENTO_PUBLICO: 'DOCUMENTO_PUBLICO' }[projectRow.fase_codigo] ?? ''],
@@ -6356,7 +6359,7 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
       feedbackByReview.set(row.revision_id, current)
     }
     const reviewProgress = projectRow ? await pool.query(
-      `SELECT a.tipo, r.decision
+      `SELECT a.tipo, r.decision, rr.cerrada_en
        FROM titulacion.rondas_revision rr
        JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
        JOIN titulacion.documentos d ON d.id = vd.documento_id
@@ -6383,7 +6386,8 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
       tutors: tutors.rows.map((tutor) => ({ id: tutor.id, name: `${tutor.nombres} ${tutor.apellidos}`.trim() })),
       project: projectPayload(projectRow),
       rejectionReasons: [...feedbackByReview.values()],
-      reviewProgress: reviewProgress.rows.map((item) => ({ type: item.tipo, decision: item.decision })),
+      // Con la ronda abierta el estudiante solo sabe quién ya emitió su dictamen, no cuál fue.
+      reviewProgress: reviewProgress.rows.map((item) => ({ type: item.tipo, decision: item.cerrada_en || item.decision === 'PENDIENTE' ? item.decision : 'EMITIDO' })),
     })
   } catch (error) {
     return next(error)
@@ -6779,7 +6783,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
              SELECT latest.id FROM titulacion.rondas_revision latest
              JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
              WHERE latest_version.documento_id = d.id AND latest.cerrada_en IS NOT NULL
-             ORDER BY latest.cerrada_en DESC LIMIT 1
+             ORDER BY latest.cerrada_en DESC, latest.numero_ronda DESC LIMIT 1
            )
          ORDER BY d.id, rr.numero_ronda DESC, assignment.tipo, o.numero`,
         [session.estudiante_id],
@@ -6960,6 +6964,12 @@ app.post('/api/documents/:documentId/versions', requireStudent, upload.single('d
        JOIN titulacion.versiones_documento source_version ON source_version.id = rr.version_documento_id
        WHERE source_version.documento_id = $1
          AND o.estado = 'ABIERTA'
+         AND rr.id = (
+           SELECT latest.id FROM titulacion.rondas_revision latest
+           JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
+           WHERE latest_version.documento_id = source_version.documento_id AND latest.cerrada_en IS NOT NULL
+           ORDER BY latest.cerrada_en DESC, latest.numero_ronda DESC LIMIT 1
+         )
        ORDER BY o.id
        FOR UPDATE OF o`,
       [selected.id],

@@ -82,12 +82,13 @@ try {
   const daap = await createUser('daap', 'DAAP', { teacher: true })
   const stranger = await createUser('ajeno', 'REVISOR', { teacher: true })
 
-  const makeProject = async (key) => {
+  const makeProject = async (key, { phaseId = cat.privado_id, stateCode = 'EN_REVISION' } = {}) => {
+    const stateId = (await pool.query(`SELECT id FROM titulacion.estados_proyecto WHERE codigo = $1`, [stateCode])).rows[0].id
     const student = await createUser(`est${key}`, 'ESTUDIANTE', { student: true, careerId: career })
     const projectId = (await pool.query(
       `INSERT INTO titulacion.proyectos (codigo_seguimiento, gestion_id, modalidad_id, fase_actual_id, estado_actual_id, titulo_tentativo, descripcion, objetivo_general, creado_por_usuario_id)
        VALUES ($1, $2, $3, $4, $5, 'Proyecto QA historial', 'Proyecto temporal para QA de historial.', 'Verificar historial.', $6) RETURNING id`,
-      [`QA-HIS-${key}-${suffix}`, cat.management_id, cat.modality_id, cat.privado_id, cat.state_id, student.userId],
+      [`QA-HIS-${key}-${suffix}`, cat.management_id, cat.modality_id, phaseId, stateId, student.userId],
     )).rows[0].id
     await pool.query(`INSERT INTO titulacion.proyecto_estudiantes (proyecto_id, estudiante_id, es_responsable_principal) VALUES ($1, $2, true)`, [projectId, student.estudianteId])
     const assignments = {}
@@ -226,6 +227,28 @@ try {
   assert.equal((await blocked.json()).code, 'PROJECT_ACCESS_DENIED', 'student-attachment-open-round-403: code')
   await expect(await get(reservedUrl, tutor.cookie), 200, 'student-attachment-open-round-403: tutor sí descarga')
   await expect(await get(reservedUrl, admin.cookie), 200, 'student-attachment-open-round-403: admin sí descarga')
+
+  // I-2: con la ronda abierta el bootstrap no revela el dictamen de R1.
+  const progress = (await (await expect(await get('/api/student/bootstrap', B.student.cookie), 200, 'reviewProgress ronda abierta')).json()).reviewProgress
+  assert.ok(!JSON.stringify(progress).includes('OBSERVADO'), 'I-2: reviewProgress no debe contener OBSERVADO con la ronda abierta')
+  assert.ok(progress.some((item) => item.type === 'REVISOR_2' && item.decision === 'PENDIENTE'), 'I-2: R2 sigue PENDIENTE')
+
+  // I-1: ronda cerrada por anulación (revisiones PENDIENTE) no es APROBADA.
+  const C = await makeProject('c')
+  const profileC = await C.addDocument('PERFIL_PROYECTO', 'Perfil QA', cat.registro_id)
+  await C.addRound(await C.addVersion(profileC, 1), 1, { phaseId: cat.registro_id, closedDaysAgo: 1, reviews: [{ type: 'TUTOR' }, { type: 'REVISOR_1' }, { type: 'REVISOR_2' }] })
+  const voided = (await (await expect(await get(`/api/projects/${C.projectId}/history`, admin.cookie), 200, 'I-1')).json()).documents[0].versions[0]
+  assert.notEqual(voided.status, 'APROBADA', 'I-1: ronda anulada no es APROBADA')
+  assert.equal(voided.status, 'SIN_REVISION', 'I-1: ronda anulada es SIN_REVISION')
+
+  // M-1: una observación ABIERTA de una ronda anterior no bloquea la subida.
+  const D = await makeProject('d', { phaseId: cat.registro_id, stateCode: 'OBSERVADO' })
+  const profileD = await D.addDocument('PERFIL_PROYECTO', 'Perfil QA', cat.registro_id)
+  await D.addRound(await D.addVersion(profileD, 1), 1, { phaseId: cat.registro_id, closedDaysAgo: 5, reviews: [{ type: 'TUTOR', decision: 'APROBADO' }, { type: 'REVISOR_1', decision: 'OBSERVADO', observation: 'Antigua.' }, { type: 'REVISOR_2', decision: 'APROBADO' }] })
+  await D.addRound(await D.addVersion(profileD, 2), 2, { phaseId: cat.registro_id, closedDaysAgo: 2, reviews: [{ type: 'TUTOR', decision: 'APROBADO' }, { type: 'REVISOR_1', decision: 'APROBADO' }, { type: 'REVISOR_2', decision: 'APROBADO' }] })
+  const upload = new FormData()
+  upload.set('document', new Blob([Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'qa-his-v3.docx')
+  await expect(await fetch(`${apiUrl}/api/documents/${profileD}/versions`, { method: 'POST', headers: { Cookie: D.student.cookie }, body: upload }), 201, 'M-1: subida con observación antigua abierta')
 
   console.log('QA historial aprobado: agrupación por versión, sin bytes, acceso por rol, pendientes solo de la última versión, motivos del DAAP y ronda abierta oculta al estudiante verificados.')
 } finally {
