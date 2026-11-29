@@ -15,6 +15,7 @@
     "qa:defenses": "node server/qa-defense-scheduling.mjs",
     "qa:timeline": "node server/qa-timeline.mjs",
     "qa:daap": "node server/qa-daap.mjs",
+    "qa:attachments": "node server/qa-attachments.mjs",
     "qa:pwa": "node server/qa-pwa.mjs",
     "qa:pwa:flow": "node server/qa-pwa-flow.mjs",
     "qa:pwa:worker": "node server/qa-pwa-worker.mjs",

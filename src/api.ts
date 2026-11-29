@@ -8,3 +8,14 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new ApiError(body.message ?? 'No fue posible completar la operación.', response.status, body as Record<string, unknown>)
   return body as T
 }
+
+export const attachmentLimitMessage = 'El adjunto no puede superar los 4 MB.'
+
+// Dictamen con adjunto opcional: JSON sin archivo; con archivo, FormData con "payload" (JSON) y "attachment".
+export function reviewDecisionInit(payload: unknown, file: File | null): RequestInit {
+  if (!file) return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+  const form = new FormData()
+  form.set('payload', JSON.stringify(payload))
+  form.set('attachment', file)
+  return { method: 'POST', body: form }
+}

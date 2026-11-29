@@ -56,6 +56,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 6 },
 })
+const reviewAttachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1 } })
 
 app.disable('x-powered-by')
 app.use(express.json({ limit: '1mb' }))
@@ -581,6 +582,7 @@ async function ensureRegistrationSchema() {
   `)
   await pool.query(await readFile(new URL('../database/20261023_pwa_sessions.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261128_daap.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../database/20261128_adjuntos_revision.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261027_retirar_rol_director_carrera.sql', import.meta.url), 'utf8'))
 }
 
@@ -803,6 +805,48 @@ function isWordDocument(file) {
     return signature?.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) ?? false
   }
   return false
+}
+
+function isReviewAttachment(file) {
+  if (!file) return false
+  if (path.extname(file.originalname).toLowerCase() === '.pdf') return file.buffer?.subarray(0, 5).toString('latin1') === '%PDF-'
+  return isWordDocument(file)
+}
+
+// JSON normal o multipart con el dictamen en el campo "payload" y el archivo opcional en "attachment". null si el payload no es JSON.
+function reviewRequestBody(request) {
+  if (!request.is('multipart/form-data')) return request.body
+  try {
+    const parsed = JSON.parse(request.body?.payload)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+// Se monta después del middleware de rol en las rutas de dictamen; valida antes de abrir la transacción.
+const reviewAttachment = [reviewAttachmentUpload.single('attachment'), (request, response, next) => {
+  if (reviewRequestBody(request) === null) return response.status(422).json({ message: 'El formulario no tiene un formato válido.' })
+  if (request.file && !isReviewAttachment(request.file)) return response.status(422).json({ code: 'ATTACHMENT_INVALID', message: 'El adjunto debe ser Word (.doc, .docx) o PDF.' })
+  return next()
+}]
+
+const attachmentMimeTypes = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }
+
+// Va en la misma transacción que el dictamen.
+async function saveReviewAttachment(databaseClient, { reviewId, file, userId }) {
+  if (!file) return
+  await databaseClient.query(
+    `INSERT INTO titulacion.adjuntos_revision (revision_id, nombre_archivo, mime_type, tamano_bytes, hash_archivo, contenido_archivo, subido_por_usuario_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [reviewId, path.basename(file.originalname), attachmentMimeTypes[path.extname(file.originalname).toLowerCase()], file.size, crypto.createHash('sha256').update(file.buffer).digest('hex'), file.buffer, userId],
+  )
+}
+
+async function roundHasAttachment(databaseClient, roundId) {
+  return (await databaseClient.query(
+    `SELECT 1 FROM titulacion.adjuntos_revision a JOIN titulacion.revisiones r ON r.id = a.revision_id WHERE r.ronda_revision_id = $1 LIMIT 1`, [roundId],
+  )).rowCount > 0
 }
 
 function isSupportingDocument(file) {
@@ -5296,17 +5340,18 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
   }
 })
 
-app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (request, response, next) => {
+app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, ...reviewAttachment, async (request, response, next) => {
   let databaseClient = null
   try {
     const projectId = request.params.projectId
-    const decision = text(request.body?.decision).toUpperCase()
-    const generalComment = text(request.body?.generalComment)
-    const observations = Array.isArray(request.body?.observations) ? request.body.observations.map(text).filter(Boolean).slice(0, 20) : []
-    const profileFormatCriteria = reviewMatrix(request.body?.formatCriteria, reviewFormatCriteria, ['SI', 'NO'])
-    const profileBackgroundCriteria = reviewMatrix(request.body?.backgroundCriteria, reviewBackgroundCriteria, ['MALO', 'REGULAR', 'BUENO'])
-    const privateBackgroundCriteria = reviewMatrix(request.body?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])
-    const publicRatification = text(request.body?.publicRatification).toUpperCase()
+    const requestBody = reviewRequestBody(request)
+    const decision = text(requestBody?.decision).toUpperCase()
+    const generalComment = text(requestBody?.generalComment)
+    const observations = Array.isArray(requestBody?.observations) ? request.body.observations.map(text).filter(Boolean).slice(0, 20) : []
+    const profileFormatCriteria = reviewMatrix(requestBody?.formatCriteria, reviewFormatCriteria, ['SI', 'NO'])
+    const profileBackgroundCriteria = reviewMatrix(requestBody?.backgroundCriteria, reviewBackgroundCriteria, ['MALO', 'REGULAR', 'BUENO'])
+    const privateBackgroundCriteria = reviewMatrix(requestBody?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])
+    const publicRatification = text(requestBody?.publicRatification).toUpperCase()
     if (!isUuid(projectId) || !['APROBADO', 'OBSERVADO'].includes(decision)) return response.status(422).json({ message: 'Completa las matrices y selecciona un dictamen válido.' })
     if (decision === 'OBSERVADO' && observations.length === 0) return response.status(422).json({ message: 'Registra al menos una observación para devolver el perfil.' })
     if (decision === 'APROBADO' && observations.length > 0) return response.status(422).json({ message: 'Elimina las observaciones para aprobar el perfil.' })
@@ -5340,6 +5385,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     if (!isPublicDefense && decision === 'APROBADO' && (activeFormatCriteria.some((item) => item.value !== 'SI') || activeBackgroundCriteria.some((item) => item.value !== 'BUENO'))) { await databaseClient.query('ROLLBACK'); return response.status(422).json({ message: 'Para aprobar, todos los criterios deben cumplir la guia.' }) }
     const review = await databaseClient.query(`UPDATE titulacion.revisiones SET decision=$2, comentario_general=$3, criterios_formato=$4::jsonb, criterios_fondo=$5::jsonb, decidida_en=now() WHERE id=$1 RETURNING id`, [pendingTutorReviewId, decision, generalComment || null, JSON.stringify(activeFormatCriteria), JSON.stringify(activeBackgroundCriteria)])
     if (decision === 'OBSERVADO') for (const [index, detail] of observations.entries()) await databaseClient.query(`INSERT INTO titulacion.observaciones (revision_id, numero, detalle) VALUES ($1, $2, $3)`, [review.rows[0].id, index + 1, detail])
+    await saveReviewAttachment(databaseClient, { reviewId: review.rows[0].id, file: request.file, userId: request.session.usuario_id })
     const pending = await databaseClient.query(`SELECT count(*)::int AS total FROM titulacion.revisiones WHERE ronda_revision_id=$1 AND decision='PENDIENTE'`, [project.round_id])
     if (pending.rows[0].total > 0) {
       await databaseClient.query('COMMIT')
@@ -5362,6 +5408,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     }
     await recordProjectStatus(databaseClient, { projectId, previousStateId: project.estado_actual_id, nextStateId: catalog.rows[0].state_id, previousPhaseId: project.fase_actual_id, nextPhaseId: catalog.rows[0].phase_id, userId: request.session.usuario_id, reason: hasObservations ? 'Perfil devuelto con observaciones del tutor o de los revisores.' : 'Perfil aprobado sin observaciones por tutor y revisores.' })
     if (hasObservations) {
+      const withAttachment = await roundHasAttachment(databaseClient, project.round_id)
       const students = await databaseClient.query(
         `SELECT u.id AS usuario_id, u.correo
          FROM titulacion.proyecto_estudiantes pe
@@ -5376,7 +5423,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
         projectId,
         type: 'REVISION_DEVUELTA',
         title: 'Documento devuelto con observaciones',
-        message: `El documento ${project.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.`,
+        message: `El documento ${project.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.${withAttachment ? ' Incluye un archivo adjunto con correcciones.' : ''}`,
         link: '/documentos',
         queueEmail: true,
       })
@@ -5631,16 +5678,17 @@ const reviewerDashboard = (assignmentTypes) => async (request, response, next) =
 app.get('/api/reviewer/dashboard', requireReviewer, reviewerDashboard(['REVISOR_1', 'REVISOR_2']))
 app.get('/api/daap/dashboard', requireDaap, reviewerDashboard(['DAAP']))
 
-app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (request, response, next) => {
+app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, ...reviewAttachment, async (request, response, next) => {
   let databaseClient = null
   try {
     const reviewId = request.params.reviewId
-    const input = reviewDecisionBody(request.body)
+    const requestBody = reviewRequestBody(request)
+    const input = reviewDecisionBody(requestBody)
     const { decision, generalComment, observations } = input
     const profileFormatCriteria = input.formatCriteria
     const profileBackgroundCriteria = input.backgroundCriteria
-    const privateBackgroundCriteria = reviewMatrix(request.body?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])
-    const publicRatification = text(request.body?.publicRatification).toUpperCase()
+    const privateBackgroundCriteria = reviewMatrix(requestBody?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])
+    const publicRatification = text(requestBody?.publicRatification).toUpperCase()
     const inputError = reviewDecisionError(reviewId, input)
     if (inputError) return response.status(422).json({ message: inputError })
     databaseClient = await pool.connect()
@@ -5722,6 +5770,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
         )
       }
     }
+    await saveReviewAttachment(databaseClient, { reviewId: review.review_id, file: request.file, userId: request.session.usuario_id })
     await databaseClient.query(
       `UPDATE titulacion.notificaciones
        SET leida_en = COALESCE(leida_en, now())
@@ -5791,6 +5840,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
         await notifyStudentsPublicDefenseApproved(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento })
       }
       if (hasObservations) {
+        const withAttachment = await roundHasAttachment(databaseClient, review.round_id)
         const students = await databaseClient.query(
           `SELECT u.id AS usuario_id, u.correo
            FROM titulacion.proyecto_estudiantes pe
@@ -5806,7 +5856,7 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, async (req
             projectId: review.project_id,
             type: 'REVISION_DEVUELTA',
             title: 'Documento devuelto con observaciones',
-            message: `El documento ${review.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.`,
+            message: `El documento ${review.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.${withAttachment ? ' Incluye un archivo adjunto con correcciones.' : ''}`,
             link: '/documentos',
             queueEmail: true,
           })
@@ -5875,11 +5925,11 @@ app.get('/api/reviewer/documents/:documentId/download', requireReviewer, async (
 })
 
 // Dictamen del DAAP sobre el documento de defensa privada: usa el formulario del perfil (formato y fondo).
-app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, response, next) => {
+app.post('/api/daap/reviews/:reviewId/decision', requireDaap, ...reviewAttachment, async (request, response, next) => {
   let databaseClient = null
   try {
     const { reviewId } = request.params
-    const input = reviewDecisionBody(request.body)
+    const input = reviewDecisionBody(reviewRequestBody(request))
     const { decision, generalComment, observations, formatCriteria, backgroundCriteria } = input
     const inputError = reviewDecisionError(reviewId, input, { daap: true })
     if (inputError) return response.status(422).json({ message: inputError })
@@ -5944,6 +5994,7 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, re
         [review.review_id, index + 1, detail],
       )
     }
+    await saveReviewAttachment(databaseClient, { reviewId: review.review_id, file: request.file, userId: request.session.usuario_id })
     await databaseClient.query(
       `UPDATE titulacion.notificaciones
        SET leida_en = COALESCE(leida_en, now())
@@ -5983,7 +6034,7 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, async (request, re
         type: 'DAAP_OBSERVADO',
         title: 'Documento privado rechazado por el DAAP',
         message: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. El estudiante debe subir una versión corregida.`,
-        messages: { STUDENT: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.` },
+        messages: { STUDENT: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.${request.file ? ' Incluye un archivo adjunto con correcciones.' : ''}` },
         links: { STUDENT: '/documentos', TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
         emailStudent: true,
       })
@@ -6031,6 +6082,30 @@ app.get('/api/projects/:projectId/documents/:documentId/download', requireProjec
     if (!version) return response.status(404).json({ message: 'El archivo no está disponible para este proyecto.' })
     if (!await sendStoredDocument(response, version)) return response.status(404).json({ message: 'El archivo no está disponible en el almacenamiento.' })
     return undefined
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', requireProjectAccess, async (request, response, next) => {
+  try {
+    const { projectId, attachmentId } = request.params
+    if (!isUuid(attachmentId)) return response.status(400).json({ message: 'El adjunto solicitado no es válido.' })
+    const result = await pool.query(
+      `SELECT a.nombre_archivo, a.mime_type, a.contenido_archivo
+       FROM titulacion.adjuntos_revision a
+       JOIN titulacion.revisiones r ON r.id = a.revision_id
+       JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id
+       JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+       JOIN titulacion.documentos d ON d.id = vd.documento_id
+       WHERE a.id = $1 AND d.proyecto_id = $2`,
+      [attachmentId, projectId],
+    )
+    const attachment = result.rows[0]
+    if (!attachment) return response.status(404).json({ message: 'El adjunto no está disponible para este proyecto.' })
+    response.type(attachment.mime_type)
+    response.attachment(attachment.nombre_archivo)
+    return response.send(attachment.contenido_archivo)
   } catch (error) {
     return next(error)
   }
@@ -7205,6 +7280,9 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
 })
 
 app.use((error, _request, response, _next) => {
+  if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE' && error.field === 'attachment') {
+    return response.status(422).json({ code: 'ATTACHMENT_TOO_LARGE', message: 'El adjunto no puede superar los 4 MB.' })
+  }
   if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
     return response.status(422).json({ message: 'El archivo Word no puede superar los 10 MB.' })
   }
