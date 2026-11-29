@@ -6092,7 +6092,7 @@ app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', re
     const { projectId, attachmentId } = request.params
     if (!isUuid(attachmentId)) return response.status(400).json({ message: 'El adjunto solicitado no es válido.' })
     const result = await pool.query(
-      `SELECT a.nombre_archivo, a.mime_type, a.contenido_archivo
+      `SELECT a.nombre_archivo, a.mime_type, a.contenido_archivo, rr.cerrada_en
        FROM titulacion.adjuntos_revision a
        JOIN titulacion.revisiones r ON r.id = a.revision_id
        JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id
@@ -6103,9 +6103,118 @@ app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', re
     )
     const attachment = result.rows[0]
     if (!attachment) return response.status(404).json({ message: 'El adjunto no está disponible para este proyecto.' })
+    // El estudiante no ve el dictamen de una ronda abierta (ver /history).
+    if (request.session.rol_codigo === 'ESTUDIANTE' && !attachment.cerrada_en) {
+      return response.status(403).json({ code: 'PROJECT_ACCESS_DENIED', message: 'El adjunto estará disponible cuando se cierre la ronda de revisión.' })
+    }
     response.type(attachment.mime_type)
     response.attachment(attachment.nombre_archivo)
     return response.send(attachment.contenido_archivo)
+  } catch (error) {
+    return next(error)
+  }
+})
+
+// Estado de una versión según sus rondas: sin rondas, alguna abierta, o el resultado de la última cerrada.
+function versionReviewStatus(rounds) {
+  if (!rounds.length) return 'SIN_REVISION'
+  if (rounds.some((round) => !round.closedAt)) return 'PENDIENTE'
+  const latest = rounds.reduce((a, b) => (new Date(b.closedAt) > new Date(a.closedAt) ? b : a))
+  return latest.decisions.some((decision) => decision === 'OBSERVADO' || decision === 'RECHAZADO') ? 'OBSERVADA' : 'APROBADA'
+}
+
+// Historial por versión de todos los documentos del proyecto, con las revisiones y adjuntos de cada versión.
+app.get('/api/projects/:projectId/history', requireProjectAccess, async (request, response, next) => {
+  try {
+    const { projectId } = request.params
+    const hideOpenRounds = request.session.rol_codigo === 'ESTUDIANTE'
+    const [documents, versions, reviews] = await Promise.all([
+      pool.query(`SELECT id, tipo_documento, nombre FROM titulacion.documentos WHERE proyecto_id = $1 AND activo ORDER BY creado_en`, [projectId]),
+      pool.query(
+        `SELECT vd.id, vd.documento_id, vd.numero_version, vd.nombre_archivo, vd.subida_en, vd.comentario_entrega,
+                trim(concat(u.nombres, ' ', u.apellidos)) AS autor
+         FROM titulacion.versiones_documento vd
+         JOIN titulacion.documentos d ON d.id = vd.documento_id
+         LEFT JOIN titulacion.usuarios u ON u.id = vd.subido_por_usuario_id
+         WHERE d.proyecto_id = $1 AND d.activo
+         ORDER BY vd.numero_version DESC`,
+        [projectId],
+      ),
+      pool.query(
+        `SELECT rr.id AS round_id, rr.version_documento_id, rr.numero_ronda, rr.es_daap, rr.cerrada_en,
+                r.id AS review_id, r.decision, r.decidida_en, r.comentario_general, a.tipo AS role,
+                trim(concat(ru.nombres, ' ', ru.apellidos)) AS reviewer,
+                (SELECT COALESCE(json_agg(json_build_object('number', o.numero, 'detail', o.detalle, 'status', o.estado,
+                          'response', o.respuesta_estudiante, 'respondedAt', o.respondida_en) ORDER BY o.numero), '[]'::json)
+                 FROM titulacion.observaciones o WHERE o.revision_id = r.id) AS observations,
+                att.id AS attachment_id, att.nombre_archivo AS attachment_name, att.tamano_bytes AS attachment_size,
+                att.subido_en AS attachment_at, trim(concat(au.nombres, ' ', au.apellidos)) AS attachment_by
+         FROM titulacion.rondas_revision rr
+         JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+         JOIN titulacion.documentos d ON d.id = vd.documento_id
+         LEFT JOIN titulacion.revisiones r ON r.ronda_revision_id = rr.id
+         LEFT JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id
+         LEFT JOIN titulacion.docentes t ON t.id = a.docente_id
+         LEFT JOIN titulacion.usuarios ru ON ru.id = t.usuario_id
+         LEFT JOIN titulacion.adjuntos_revision att ON att.revision_id = r.id
+         LEFT JOIN titulacion.usuarios au ON au.id = att.subido_por_usuario_id
+         WHERE d.proyecto_id = $1 AND d.activo
+         ORDER BY rr.numero_ronda, CASE a.tipo::text WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 WHEN 'REVISOR_2' THEN 3 ELSE 4 END`,
+        [projectId],
+      ),
+    ])
+    const roundsByVersion = new Map()
+    for (const row of reviews.rows) {
+      const rounds = roundsByVersion.get(row.version_documento_id) ?? new Map()
+      const round = rounds.get(row.round_id) ?? { closedAt: row.cerrada_en, decisions: [], reviews: [] }
+      if (row.review_id) {
+        round.decisions.push(row.decision)
+        // Con la ronda abierta el estudiante solo ve quién revisa y que está pendiente.
+        const hidden = hideOpenRounds && !row.cerrada_en
+        round.reviews.push({
+          id: row.review_id,
+          roundNumber: row.numero_ronda,
+          isDaap: Boolean(row.es_daap),
+          role: row.role,
+          reviewer: row.reviewer,
+          decision: hidden ? 'PENDIENTE' : row.decision,
+          decidedAt: hidden ? null : row.decidida_en,
+          generalComment: hidden ? null : row.comentario_general,
+          observations: hidden ? [] : row.observations,
+          attachment: row.attachment_id && !hidden ? {
+            id: row.attachment_id,
+            filename: row.attachment_name,
+            size: row.attachment_size,
+            uploadedAt: row.attachment_at,
+            uploadedBy: row.attachment_by,
+            downloadUrl: `/api/projects/${projectId}/review-attachments/${row.attachment_id}/download`,
+          } : null,
+        })
+      }
+      rounds.set(row.round_id, round)
+      roundsByVersion.set(row.version_documento_id, rounds)
+    }
+    return response.json({
+      documents: documents.rows.map((document) => ({
+        id: document.id,
+        type: document.tipo_documento,
+        name: document.nombre,
+        versions: versions.rows.filter((version) => version.documento_id === document.id).map((version) => {
+          const rounds = [...(roundsByVersion.get(version.id)?.values() ?? [])]
+          return {
+            id: version.id,
+            number: version.numero_version,
+            filename: version.nombre_archivo,
+            uploadedAt: version.subida_en,
+            uploadedBy: version.autor,
+            comment: version.comentario_entrega,
+            status: versionReviewStatus(rounds),
+            downloadUrl: `/api/projects/${projectId}/documents/${document.id}/download?version=${version.id}`,
+            reviews: rounds.flatMap((round) => round.reviews),
+          }
+        }),
+      })),
+    })
   } catch (error) {
     return next(error)
   }
@@ -6223,14 +6332,21 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
        JOIN titulacion.usuarios reviewer ON reviewer.id = teacher.usuario_id
        LEFT JOIN titulacion.observaciones o ON o.revision_id = r.id
        WHERE d.proyecto_id = $1
+         AND d.tipo_documento = $2
          AND r.decision IN ('OBSERVADO', 'RECHAZADO')
+         AND rr.id = (
+           SELECT latest.id FROM titulacion.rondas_revision latest
+           JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
+           WHERE latest_version.documento_id = d.id AND latest.cerrada_en IS NOT NULL
+           ORDER BY latest.cerrada_en DESC LIMIT 1
+         )
        ORDER BY rr.numero_ronda DESC, a.tipo, o.numero`,
-      [projectRow.id],
+      [projectRow.id, { REGISTRO: 'PERFIL_PROYECTO', DOCUMENTO_PRIVADO: 'DOCUMENTO_PRIVADO', DOCUMENTO_PUBLICO: 'DOCUMENTO_PUBLICO' }[projectRow.fase_codigo] ?? ''],
     ) : { rows: [] }
     const feedbackByReview = new Map()
     for (const row of feedback.rows) {
       const current = feedbackByReview.get(row.revision_id) ?? {
-        reviewer: row.assignment_type === 'TUTOR' ? `Revisión del tutor: ${row.revisor}` : row.assignment_type === 'DAAP' ? `Revisión del DAAP: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2'}: ${row.revisor}`,
+        reviewer: row.assignment_type === 'TUTOR' ? `Revisión del tutor: ${row.revisor}` : row.assignment_type === 'DAAP' ? `DAAP: ${row.revisor}` : `${row.assignment_type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2'}: ${row.revisor}`,
         roundNumber: row.numero_ronda,
         sourceVersion: row.numero_version,
         comment: row.comentario_general,
@@ -6659,6 +6775,12 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
          JOIN titulacion.usuarios reviewer ON reviewer.id = teacher.usuario_id
          LEFT JOIN titulacion.versiones_documento response_version ON response_version.id = o.version_documento_respuesta_id
          WHERE d.activo
+           AND rr.id = (
+             SELECT latest.id FROM titulacion.rondas_revision latest
+             JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
+             WHERE latest_version.documento_id = d.id AND latest.cerrada_en IS NOT NULL
+             ORDER BY latest.cerrada_en DESC LIMIT 1
+           )
          ORDER BY d.id, rr.numero_ronda DESC, assignment.tipo, o.numero`,
         [session.estudiante_id],
       ),

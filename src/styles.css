@@ -318,6 +318,22 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .observation-response { background: #f2faf5; border-radius: 6px; margin-top: 10px; padding: 9px 10px; }
 .observation-response strong { color: #367152; font-size: 10px; }
 .observation-response p { color: #54705e; font-size: 11px; line-height: 1.4; margin: 5px 0; }
+.version-history-panel { display: grid; gap: 8px; }
+.version-history-document { border: 1px solid #eee8e9; border-radius: 8px; color: #75686b; font-size: 12px; }
+.version-history-document > summary { cursor: pointer; font-weight: 700; padding: 11px 14px; }
+.version-history-empty { color: #988c8f; font-size: 12px; margin: 0; padding: 12px 14px; }
+.version-card { border-top: 1px solid #f0ebec; display: grid; gap: 6px; padding: 12px 14px; }
+.version-card header { align-items: center; display: flex; gap: 10px; justify-content: space-between; }
+.version-card p { color: #988c8f; font-size: 11px; line-height: 1.4; margin: 0; overflow-wrap: anywhere; }
+.version-status { border-radius: 999px; font-size: 10px; font-weight: 700; padding: 3px 9px; background: #f2edef; color: #75686b; }
+.version-status.status-aprobada { background: #e8f5ed; color: #367152; }
+.version-status.status-observada { background: #fdeeee; color: #a33b3b; }
+.version-status.status-pendiente { background: #fff6e0; color: #8a6414; }
+.version-download { align-items: center; color: var(--univalle-wine); display: inline-flex; font-size: 11px; font-weight: 700; gap: 6px; overflow-wrap: anywhere; text-decoration: none; }
+.version-download svg { height: 15px; width: 15px; }
+.version-reviews { border-left: 3px solid #eee8e9; display: grid; gap: 8px; list-style: none; margin: 4px 0 0; padding: 0 0 0 10px; }
+.version-reviews li { display: grid; gap: 4px; font-size: 11px; }
+.version-reviews ol { margin: 0; padding-left: 18px; }
 .version-history { border-bottom: 1px solid #eee8e9; color: #75686b; font-size: 12px; }
 .version-history summary { cursor: pointer; font-weight: 700; padding: 14px clamp(18px, 3vw, 26px); }
 .version-history ul { border-top: 1px solid #f0ebec; list-style: none; margin: 0; padding: 0 clamp(18px, 3vw, 26px); }
