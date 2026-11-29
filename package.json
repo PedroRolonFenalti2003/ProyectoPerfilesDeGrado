@@ -16,6 +16,7 @@
     "qa:timeline": "node server/qa-timeline.mjs",
     "qa:daap": "node server/qa-daap.mjs",
     "qa:secretary": "node server/qa-secretary.mjs",
+    "qa:secretary-readonly": "node server/qa-secretary-readonly.mjs",
     "qa:attachments": "node server/qa-attachments.mjs",
     "qa:history": "node server/qa-history.mjs",
     "qa:pwa": "node server/qa-pwa.mjs",

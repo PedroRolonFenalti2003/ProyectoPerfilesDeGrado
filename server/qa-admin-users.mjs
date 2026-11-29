@@ -145,7 +145,7 @@ try {
     method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify({ firstName: 'QA', lastName: 'Dominio', password, ...body }),
   })
-  const staffMessage = 'El correo de Tutor, Revisor, DAAP o Administrador debe terminar en @univalle.edu.'
+  const staffMessage = 'El correo de Tutor, Revisor, DAAP, Secretaría o Administrador debe terminar en @univalle.edu.'
   const studentMessage = 'El correo de un estudiante debe terminar en @est.univalle.edu.'
   let rejected = await expect(await post({ email: `qa.dom1.${suffix}@est.univalle.edu`, roles: ['TUTOR'] }), 422, 'Tutor con correo de estudiante')
   assert.equal((await rejected.json()).message, staffMessage)
