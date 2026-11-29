@@ -1102,9 +1102,11 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 .secretary-filter-grid { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .secretary-filter-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .secretary-table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; }
-.secretary-table { border-collapse: collapse; font-size: 12px; min-width: 820px; width: 100%; }
+.secretary-table { border-collapse: collapse; font-size: 12px; min-width: 640px; width: 100%; word-break: normal; overflow-wrap: normal; }
+.secretary-table.is-wide { min-width: 1180px; }
+.secretary-table th, .secretary-table .admin-status, .secretary-table .text-button, .secretary-code { white-space: nowrap; }
 .secretary-table th { background: #f7f2f4; color: #685a5e; font-size: 10px; letter-spacing: .04em; text-align: left; text-transform: uppercase; }
-.secretary-table th, .secretary-table td { border-bottom: 1px solid #eee8e9; overflow-wrap: anywhere; padding: 9px 10px; vertical-align: top; }
+.secretary-table th, .secretary-table td { border-bottom: 1px solid #eee8e9; padding: 9px 10px; vertical-align: top; }
 .secretary-table td > span { color: #8e8084; display: block; font-size: 11px; margin-top: 2px; }
 @media (max-width: 720px) { .secretary-stats { grid-template-columns: 1fr; } }
 .secretary-exports { display: grid; gap: 8px; margin: 0 0 16px; }
