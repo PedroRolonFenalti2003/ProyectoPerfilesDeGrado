@@ -1093,3 +1093,17 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 }
 
 .admin-defense-form-error { background: #fdecec; border-left: 4px solid #c0392b; border-radius: 6px; color: #7a1c14; font-size: 13px; line-height: 1.45; margin: 0; padding: 9px 12px; }
+.role-secretaria .role-option-color, .role-secretaria.role-single-badge { background: #5b4b9a; }
+.role-secretaria.role-single-badge { color: #fff; }
+.role-secretaria.role-option:hover, .role-secretaria.role-option.is-active { background: #f1eefa; border-color: #d8d0ee; color: #473a7d; }
+.notification-role-badge.role-secretaria { background: #ece8f7; color: #473a7d; }
+.admin-role-check.role-secretaria { color: #473a7d; }
+.secretary-stats { grid-template-columns: repeat(3, 1fr); }
+.secretary-filter-grid { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.secretary-filter-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.secretary-table-wrap { overflow-x: auto; }
+.secretary-table { border-collapse: collapse; font-size: 12px; min-width: 980px; width: 100%; }
+.secretary-table th { background: #f7f2f4; color: #685a5e; font-size: 10px; letter-spacing: .04em; text-align: left; text-transform: uppercase; }
+.secretary-table th, .secretary-table td { border-bottom: 1px solid #eee8e9; padding: 9px 10px; vertical-align: top; }
+.secretary-table td > span { color: #8e8084; display: block; font-size: 11px; margin-top: 2px; }
+@media (max-width: 720px) { .secretary-stats { grid-template-columns: 1fr; } }

@@ -28,7 +28,7 @@ const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY?.trim()
 const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:soporte.titulacion@univalle.edu'
 // Programa académico del Formulario 1 según el código interno de la carrera.
 const programByCareerCode = { SIS: 'Ingenieria de Sistemas Informaticos', INF: 'Tecnico Superior en Desarrollo de Video Juegos' }
-const supportedRoles = ['ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP']
+const supportedRoles = ['ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP', 'SECRETARIA']
 const teacherRoleCodes = ['TUTOR', 'REVISOR', 'DAAP']
 const reviewFormatCriteria = ['TITULO', 'INDICE', 'ORDEN_GUIA', 'FORMATO', 'NUMERO_HOJAS', 'ETAPAS_INVESTIGACION', 'CRONOGRAMA', 'CITAS', 'REFERENCIAS', 'REDACCION']
 const reviewBackgroundCriteria = ['PROBLEMA', 'JUSTIFICACION', 'FUENTES', 'ANALISIS_LITERATURA', 'PERSPECTIVA_TEORICA', 'VINCULO_TEORIA', 'VIABILIDAD_OBJETIVOS', 'COHERENCIA_OBJETIVOS', 'METODOLOGIA_PERTINENTE', 'METODOLOGIA_RESPONDE']
@@ -150,6 +150,7 @@ function notificationRole(row) {
   if (link.startsWith('/revisor') || link.startsWith('/reviewer')) return 'REVISOR'
   if (link.startsWith('/admin')) return 'ADMINISTRADOR'
   if (link.startsWith('/daap')) return 'DAAP'
+  if (link.startsWith('/secretaria')) return 'SECRETARIA'
   return 'ESTUDIANTE'
 }
 
@@ -193,7 +194,7 @@ async function sessionFromRequest(request, response) {
          JOIN titulacion.roles available_role ON available_role.id = available_user_role.rol_id AND available_role.activo
          WHERE available_user_role.usuario_id = u.id
            AND available_user_role.activo
-           AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
+           AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP', 'SECRETARIA')
        ), ARRAY[r.codigo]) AS roles
      FROM titulacion.sesiones_usuario s
      JOIN titulacion.usuarios u ON u.id = s.usuario_id AND u.activo
@@ -282,6 +283,20 @@ async function requireReviewer(request, response, next) {
     if (!session) return response.status(401).json({ message: 'Tu sesión no está activa. Inicia sesión nuevamente.' })
     if (session.rol_codigo !== 'REVISOR' || !session.docente_id) {
       return response.status(403).json({ message: 'Esta vista está disponible únicamente para revisores.' })
+    }
+    request.session = session
+    return next()
+  } catch (error) {
+    return next(error)
+  }
+}
+
+async function requireSecretary(request, response, next) {
+  try {
+    const session = await sessionFromRequest(request, response)
+    if (!session) return response.status(401).json({ message: 'Tu sesión no está activa. Inicia sesión nuevamente.' })
+    if (session.rol_codigo !== 'SECRETARIA') {
+      return response.status(403).json({ message: 'Esta vista está disponible únicamente para Secretaría.' })
     }
     request.session = session
     return next()
@@ -395,7 +410,8 @@ function normalizedRoles(value) {
 }
 
 function hasIncompatibleRoleCombination(roles) {
-  return roles.includes('ESTUDIANTE') && roles.some((role) => teacherRoleCodes.includes(role))
+  return (roles.includes('ESTUDIANTE') && roles.some((role) => teacherRoleCodes.includes(role)))
+    || (roles.includes('SECRETARIA') && roles.length > 1)
 }
 
 function isEmail(value) {
@@ -583,6 +599,7 @@ async function ensureRegistrationSchema() {
   await pool.query(await readFile(new URL('../database/20261023_pwa_sessions.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261128_daap.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261128_adjuntos_revision.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../database/20261128_secretaria.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261027_retirar_rol_director_carrera.sql', import.meta.url), 'utf8'))
 }
 
@@ -2487,7 +2504,7 @@ app.post('/api/auth/login', async (request, response, next) => {
            JOIN titulacion.roles available_role ON available_role.id = available_user_role.rol_id AND available_role.activo
            WHERE available_user_role.usuario_id = u.id
              AND available_user_role.activo
-             AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
+             AND available_role.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP', 'SECRETARIA')
          ), ARRAY[r.codigo]) AS roles
        FROM titulacion.usuarios u
        JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
@@ -2502,7 +2519,7 @@ app.post('/api/auth/login', async (request, response, next) => {
            OR (r.codigo = 'TUTOR' AND d.id IS NOT NULL)
            OR (r.codigo = 'REVISOR' AND d.id IS NOT NULL)
            OR (r.codigo = 'DAAP' AND d.id IS NOT NULL)
-           OR r.codigo = 'ADMINISTRADOR'
+           OR r.codigo IN ('ADMINISTRADOR', 'SECRETARIA')
          )
        ORDER BY CASE r.codigo WHEN 'ESTUDIANTE' THEN 1 WHEN 'TUTOR' THEN 2 WHEN 'REVISOR' THEN 3 WHEN 'ADMINISTRADOR' THEN 4 WHEN 'DAAP' THEN 5 WHEN 'SECRETARIA' THEN 6 ELSE 7 END
        LIMIT 1`,
@@ -2568,7 +2585,7 @@ app.post('/api/auth/active-role', requireSession, async (request, response, next
          AND (
            (r.codigo = 'ESTUDIANTE' AND e.id IS NOT NULL)
            OR (r.codigo IN ('TUTOR', 'REVISOR', 'DAAP') AND d.id IS NOT NULL)
-           OR r.codigo = 'ADMINISTRADOR'
+           OR r.codigo IN ('ADMINISTRADOR', 'SECRETARIA')
          )
        LIMIT 1`,
       [request.session.usuario_id, roleCode],
@@ -3846,7 +3863,7 @@ app.get('/api/admin/dashboard', requireAdministrator, async (request, response, 
              JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
              WHERE ur.usuario_id = u.id
                AND ur.activo
-               AND r.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP')
+               AND r.codigo IN ('ESTUDIANTE', 'TUTOR', 'REVISOR', 'ADMINISTRADOR', 'DAAP', 'SECRETARIA')
            )
          ORDER BY u.email_confirmado_en DESC, u.apellidos, u.nombres`,
       ),
@@ -3966,53 +3983,226 @@ app.get('/api/admin/defenses/:defenseType', requireAdministrator, async (request
   }
 })
 
+// Calendario de defensas del rango (≤ 42 días), compartido por Administración y Secretaría. null = rango no válido.
+async function defenseCalendarPayload(from, to) {
+  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(from) ? new Date(`${from}T00:00:00Z`) : null
+  const toDate = /^\d{4}-\d{2}-\d{2}$/.test(to) ? new Date(`${to}T00:00:00Z`) : null
+  const days = fromDate && toDate ? (toDate - fromDate) / 86400000 + 1 : NaN
+  if (!(days >= 1 && days <= 42) || fromDate.toISOString().slice(0, 10) !== from || toDate.toISOString().slice(0, 10) !== to) {
+    return null
+  }
+
+  const defenses = await pool.query(
+    `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, d.tipo, d.fecha_hora, d.lugar,
+            f.codigo AS fase_codigo, ep.codigo AS estado_codigo, students.nombres_estudiantes
+     FROM titulacion.defensas_programadas d
+     JOIN titulacion.proyectos p ON p.id = d.proyecto_id
+     JOIN titulacion.fases f ON f.id = p.fase_actual_id
+     JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+     LEFT JOIN LATERAL (
+       SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ' ORDER BY u.apellidos, u.nombres) AS nombres_estudiantes
+       FROM titulacion.proyecto_estudiantes pe
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios u ON u.id = e.usuario_id
+       WHERE pe.proyecto_id = p.id AND pe.activo
+     ) students ON true
+     WHERE ep.codigo <> 'ANULADO'
+       AND d.fecha_hora >= ($1::date::timestamp AT TIME ZONE 'America/La_Paz')
+       AND d.fecha_hora < (($2::date + 1)::timestamp AT TIME ZONE 'America/La_Paz')
+     ORDER BY d.fecha_hora`,
+    [from, to],
+  )
+  return {
+    from,
+    to,
+    defenses: defenses.rows.map((item) => ({
+      projectId: item.id,
+      code: item.codigo_seguimiento,
+      title: item.titulo_tentativo,
+      students: item.nombres_estudiantes ?? 'Sin estudiante asignado',
+      type: item.tipo,
+      scheduledAt: item.fecha_hora,
+      location: item.lugar,
+      concluded: item.estado_codigo === 'FINALIZADO' || (item.tipo === 'PRIVADA'
+        ? ['DOCUMENTO_PUBLICO', 'CIERRE'].includes(item.fase_codigo)
+        : item.estado_codigo === 'APROBADO_INSTITUCIONAL' || item.fase_codigo === 'CIERRE'),
+    })),
+  }
+}
+
+// Detalle de proyecto compartido por Administración y Secretaría (solo lectura). null = no existe.
+async function adminProjectDetailPayload(projectId) {
+  const projectResult = await pool.query(
+    `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, p.descripcion, p.objetivo_general,
+            p.fase_actual_id, p.estado_actual_id, p.registrado_en,
+            g.nombre AS gestion_nombre, g.carrera_id,
+            m.nombre AS modalidad_nombre,
+            f.codigo AS fase_codigo, f.nombre AS fase_nombre,
+            ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
+            defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
+            defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado
+     FROM titulacion.proyectos p
+     JOIN titulacion.gestiones g ON g.id = p.gestion_id
+     JOIN titulacion.modalidades_titulacion m ON m.id = p.modalidad_id
+     JOIN titulacion.fases f ON f.id = p.fase_actual_id
+     JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+     LEFT JOIN LATERAL (
+       SELECT
+         max(fecha_hora) FILTER (WHERE tipo = 'PRIVADA') AS defensa_privada_en,
+         max(lugar) FILTER (WHERE tipo = 'PRIVADA') AS defensa_privada_lugar,
+         max(fecha_hora) FILTER (WHERE tipo = 'PUBLICA') AS defensa_publica_en,
+         max(lugar) FILTER (WHERE tipo = 'PUBLICA') AS defensa_publica_lugar
+       FROM titulacion.defensas_programadas
+       WHERE proyecto_id = p.id
+     ) defense_schedule ON true
+     ${defenseDocumentsJoin('p')}
+     WHERE p.id = $1`,
+    [projectId],
+  )
+  const project = projectResult.rows[0]
+  if (!project) return null
+
+  const [students, staff, assignments, profiles, rounds, statuses, phases, cancellation, closureReadiness] = await Promise.all([
+    pool.query(
+      `SELECT trim(concat(u.nombres, ' ', u.apellidos)) AS name, e.registro_universitario AS registration
+       FROM titulacion.proyecto_estudiantes pe
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios u ON u.id = e.usuario_id
+       WHERE pe.proyecto_id = $1 AND pe.activo
+       ORDER BY pe.es_responsable_principal DESC, u.apellidos, u.nombres`,
+      [projectId],
+    ),
+    pool.query(
+      `SELECT d.id, trim(concat(u.nombres, ' ', u.apellidos)) AS name, u.correo,
+              array_agg(r.codigo ORDER BY r.codigo) AS roles
+       FROM titulacion.docentes d
+       JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
+       JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
+       JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
+       WHERE d.activo AND r.codigo IN ('TUTOR', 'REVISOR', 'DAAP')
+       GROUP BY d.id, u.id
+       ORDER BY u.apellidos, u.nombres`,
+    ),
+    pool.query(
+      `SELECT a.id, a.tipo, a.activo, a.fecha_asignacion, a.fecha_fin, a.respondida_en, a.motivo_cambio,
+              d.id AS docente_id, trim(concat(u.nombres, ' ', u.apellidos)) AS docente_nombre, u.correo
+       FROM titulacion.asignaciones_proyecto a
+       JOIN titulacion.docentes d ON d.id = a.docente_id
+       JOIN titulacion.usuarios u ON u.id = d.usuario_id
+       WHERE a.proyecto_id = $1
+         AND (a.activo OR (a.tipo = 'TUTOR' AND NOT a.activo AND a.fecha_fin IS NULL))
+       ORDER BY CASE a.tipo WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 WHEN 'REVISOR_2' THEN 3 ELSE 4 END,
+                a.activo DESC, a.fecha_asignacion DESC`,
+      [projectId],
+    ),
+    pool.query(
+      `SELECT d.id AS document_id, d.nombre, vd.id AS version_id, vd.numero_version, vd.nombre_archivo,
+              vd.subida_en, vd.tamano_bytes
+       FROM titulacion.documentos d
+       JOIN titulacion.versiones_documento vd ON vd.documento_id = d.id
+       WHERE d.proyecto_id = $1 AND d.activo AND d.tipo_documento = 'PERFIL_PROYECTO'
+       ORDER BY vd.numero_version DESC`,
+      [projectId],
+    ),
+    pool.query(
+      `SELECT rr.id, rr.numero_ronda, rr.fecha_solicitud, rr.cerrada_en, rr.es_daap,
+              vd.numero_version, d.tipo_documento AS document_type,
+              COALESCE(json_agg(json_build_object(
+                'id', r.id,
+                'decision', r.decision,
+                'decidedAt', r.decidida_en,
+                'comment', r.comentario_general,
+                'assignmentType', a.tipo,
+                'reviewer', trim(concat(u.nombres, ' ', u.apellidos)),
+                'openObservations', (SELECT count(*)::int FROM titulacion.observaciones o WHERE o.revision_id = r.id AND o.estado = 'ABIERTA')
+              ) ORDER BY a.tipo) FILTER (WHERE r.id IS NOT NULL), '[]'::json) AS revisiones
+       FROM titulacion.rondas_revision rr
+       JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+       JOIN titulacion.documentos d ON d.id = vd.documento_id
+       LEFT JOIN titulacion.revisiones r ON r.ronda_revision_id = rr.id
+       LEFT JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id
+       LEFT JOIN titulacion.docentes reviewer_docente ON reviewer_docente.id = a.docente_id
+       LEFT JOIN titulacion.usuarios u ON u.id = reviewer_docente.usuario_id
+       WHERE d.proyecto_id = $1
+       GROUP BY rr.id, vd.numero_version, d.tipo_documento
+       ORDER BY rr.fecha_solicitud DESC`,
+      [projectId],
+    ),
+    pool.query(`SELECT codigo, nombre FROM titulacion.estados_proyecto ORDER BY nombre`),
+    pool.query(`SELECT codigo, nombre FROM titulacion.fases WHERE activa ORDER BY orden`),
+    pool.query(
+      `SELECT motivo, detalle, anulado_en
+       FROM titulacion.anulaciones_proyecto
+       WHERE proyecto_id = $1`,
+      [projectId],
+    ),
+    publicDefenseApprovalReadiness(pool, projectId),
+  ])
+
+  return {
+    project: {
+      id: project.id,
+      code: project.codigo_seguimiento,
+      title: project.titulo_tentativo,
+      description: project.descripcion,
+      generalObjective: project.objetivo_general,
+      management: project.gestion_nombre,
+      modality: project.modalidad_nombre,
+      phaseCode: project.fase_codigo,
+      phase: project.fase_nombre,
+      statusCode: project.estado_codigo,
+      status: project.estado_nombre,
+      registeredAt: project.registrado_en,
+      defenses: defenseSchedulesPayload(project),
+    },
+    students: students.rows.map((item) => ({ name: item.name, registration: item.registration })),
+    staff: staff.rows.map((item) => ({ id: item.id, name: item.name, email: item.correo, roles: item.roles })),
+    assignments: assignments.rows.map((item) => ({
+      id: item.id,
+      type: item.tipo,
+      active: item.activo,
+      teacherId: item.docente_id,
+      teacher: item.docente_nombre,
+      email: item.correo,
+      assignedAt: item.fecha_asignacion,
+      finishedAt: item.fecha_fin,
+      respondedAt: item.respondida_en,
+      reason: item.motivo_cambio,
+    })),
+    profiles: profiles.rows.map((item) => ({
+      documentId: item.document_id,
+      versionId: item.version_id,
+      version: item.numero_version,
+      filename: item.nombre_archivo,
+      uploadedAt: item.subida_en,
+      size: Number(item.tamano_bytes),
+    })),
+    rounds: rounds.rows.map((item) => ({
+      id: item.id,
+      number: item.numero_ronda,
+      version: item.numero_version,
+      documentType: item.document_type,
+      requestedAt: item.fecha_solicitud,
+      closedAt: item.cerrada_en,
+      isDaap: Boolean(item.es_daap),
+      reviews: item.revisiones ?? [],
+    })),
+    statuses: statuses.rows.map((item) => ({ code: item.codigo, name: item.nombre })),
+    phases: phases.rows.map((item) => ({ code: item.codigo, name: item.nombre })),
+    closure: projectClosurePayload(project, closureReadiness),
+    cancellation: cancellation.rows[0] ? {
+      reason: cancellation.rows[0].motivo,
+      detail: cancellation.rows[0].detalle,
+      cancelledAt: cancellation.rows[0].anulado_en,
+    } : null,
+  }
+}
+
 app.get('/api/admin/defense-calendar', requireAdministrator, async (request, response, next) => {
   try {
-    const from = text(request.query.from)
-    const to = text(request.query.to)
-    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(from) ? new Date(`${from}T00:00:00Z`) : null
-    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(to) ? new Date(`${to}T00:00:00Z`) : null
-    const days = fromDate && toDate ? (toDate - fromDate) / 86400000 + 1 : NaN
-    if (!(days >= 1 && days <= 42) || fromDate.toISOString().slice(0, 10) !== from || toDate.toISOString().slice(0, 10) !== to) {
-      return response.status(422).json({ message: 'El rango de fechas no es válido.' })
-    }
-
-    const defenses = await pool.query(
-      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, d.tipo, d.fecha_hora, d.lugar,
-              f.codigo AS fase_codigo, ep.codigo AS estado_codigo, students.nombres_estudiantes
-       FROM titulacion.defensas_programadas d
-       JOIN titulacion.proyectos p ON p.id = d.proyecto_id
-       JOIN titulacion.fases f ON f.id = p.fase_actual_id
-       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
-       LEFT JOIN LATERAL (
-         SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ' ORDER BY u.apellidos, u.nombres) AS nombres_estudiantes
-         FROM titulacion.proyecto_estudiantes pe
-         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
-         JOIN titulacion.usuarios u ON u.id = e.usuario_id
-         WHERE pe.proyecto_id = p.id AND pe.activo
-       ) students ON true
-       WHERE ep.codigo <> 'ANULADO'
-         AND d.fecha_hora >= ($1::date::timestamp AT TIME ZONE 'America/La_Paz')
-         AND d.fecha_hora < (($2::date + 1)::timestamp AT TIME ZONE 'America/La_Paz')
-       ORDER BY d.fecha_hora`,
-      [from, to],
-    )
-    return response.json({
-      from,
-      to,
-      defenses: defenses.rows.map((item) => ({
-        projectId: item.id,
-        code: item.codigo_seguimiento,
-        title: item.titulo_tentativo,
-        students: item.nombres_estudiantes ?? 'Sin estudiante asignado',
-        type: item.tipo,
-        scheduledAt: item.fecha_hora,
-        location: item.lugar,
-        concluded: item.estado_codigo === 'FINALIZADO' || (item.tipo === 'PRIVADA'
-          ? ['DOCUMENTO_PUBLICO', 'CIERRE'].includes(item.fase_codigo)
-          : item.estado_codigo === 'APROBADO_INSTITUCIONAL' || item.fase_codigo === 'CIERRE'),
-      })),
-    })
+    const payload = await defenseCalendarPayload(text(request.query.from), text(request.query.to))
+    if (!payload) return response.status(422).json({ message: 'El rango de fechas no es válido.' })
+    return response.json(payload)
   } catch (error) {
     return next(error)
   }
@@ -4022,19 +4212,110 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
   try {
     const { projectId } = request.params
     if (!isUuid(projectId)) return response.status(400).json({ message: 'El proyecto no es válido.' })
+    const payload = await adminProjectDetailPayload(projectId)
+    if (!payload) return response.status(404).json({ message: 'El proyecto no existe.' })
+    return response.json(payload)
+  } catch (error) {
+    return next(error)
+  }
+})
 
-    const projectResult = await pool.query(
-      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, p.descripcion, p.objetivo_general,
-              p.fase_actual_id, p.estado_actual_id, p.registrado_en,
-              g.nombre AS gestion_nombre, g.carrera_id,
-              m.nombre AS modalidad_nombre,
-              f.codigo AS fase_codigo, f.nombre AS fase_nombre,
-              ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
+// Filtros de Secretaría sobre proyectos (alias p, ep). Fechas de registro en hora de La Paz; valores siempre como parámetros.
+function secretaryFilters(query) {
+  const params = []
+  const clauses = []
+  let studentClause = null
+  const bind = (value) => `$${params.push(value)}`
+  const invalid = (field) => ({ error: `Revisa los filtros: ${field} no es válido.` })
+  const registered = `(p.registrado_en AT TIME ZONE 'America/La_Paz')::date`
+  const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
+  const raw = {}
+  for (const field of ['desde', 'hasta', 'dia', 'mes', 'anio', 'estado', 'estudiante', 'tutorId', 'revisorId', 'defensaDesde', 'defensaHasta']) {
+    const value = query?.[field]
+    if (value === undefined || value === '') continue
+    if (typeof value !== 'string') return invalid(field)
+    raw[field] = value.trim()
+  }
+  for (const field of ['desde', 'hasta', 'dia', 'defensaDesde', 'defensaHasta']) if (field in raw && !isDate(raw[field])) return invalid(field)
+  if ('mes' in raw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.mes)) return invalid('mes')
+  if ('anio' in raw && !/^\d{4}$/.test(raw.anio)) return invalid('anio')
+  if ('estado' in raw && !/^[A-Z0-9_]{1,60}$/.test(raw.estado)) return invalid('estado')
+  if ('estudiante' in raw && (raw.estudiante.length < 2 || raw.estudiante.length > 100)) return invalid('estudiante')
+  for (const field of ['tutorId', 'revisorId']) if (field in raw && !isUuid(raw[field])) return invalid(field)
+  if (raw.desde && raw.hasta && raw.desde > raw.hasta) return invalid('desde')
+  if (raw.defensaDesde && raw.defensaHasta && raw.defensaDesde > raw.defensaHasta) return invalid('defensaDesde')
+
+  if (raw.desde) clauses.push(`${registered} >= ${bind(raw.desde)}::date`)
+  if (raw.hasta) clauses.push(`${registered} <= ${bind(raw.hasta)}::date`)
+  if (raw.dia) clauses.push(`${registered} = ${bind(raw.dia)}::date`)
+  if (raw.mes) clauses.push(`to_char(${registered}, 'YYYY-MM') = ${bind(raw.mes)}`)
+  if (raw.anio) clauses.push(`extract(year FROM ${registered})::int = ${bind(raw.anio)}::int`)
+  if (raw.estado) clauses.push(`ep.codigo = ${bind(raw.estado)}`)
+  if (raw.estudiante) {
+    const placeholder = bind(`%${raw.estudiante.replace(/[\\%_]/g, '\\$&')}%`)
+    studentClause = `(concat(su.nombres, ' ', su.apellidos) ILIKE ${placeholder} OR su.correo ILIKE ${placeholder})`
+    clauses.push(`EXISTS (
+      SELECT 1 FROM titulacion.proyecto_estudiantes spe
+      JOIN titulacion.estudiantes se ON se.id = spe.estudiante_id
+      JOIN titulacion.usuarios su ON su.id = se.usuario_id
+      WHERE spe.proyecto_id = p.id AND spe.activo AND ${studentClause})`)
+  }
+  for (const [field, types] of [['tutorId', ['TUTOR']], ['revisorId', ['REVISOR_1', 'REVISOR_2']]]) {
+    if (!raw[field]) continue
+    clauses.push(`EXISTS (
+      SELECT 1 FROM titulacion.asignaciones_proyecto fa
+      WHERE fa.proyecto_id = p.id AND fa.docente_id = ${bind(raw[field])}::uuid AND fa.tipo = ANY(${bind(types)}::titulacion.tipo_asignacion[])
+        AND fa.activo AND fa.fecha_fin IS NULL)`)
+  }
+  if (raw.defensaDesde || raw.defensaHasta) {
+    const day = `(fd.fecha_hora AT TIME ZONE 'America/La_Paz')::date`
+    const range = [raw.defensaDesde && `${day} >= ${bind(raw.defensaDesde)}::date`, raw.defensaHasta && `${day} <= ${bind(raw.defensaHasta)}::date`].filter(Boolean)
+    clauses.push(`EXISTS (SELECT 1 FROM titulacion.defensas_programadas fd WHERE fd.proyecto_id = p.id AND ${range.join(' AND ')})`)
+  }
+  return { where: clauses.length ? `AND ${clauses.join(' AND ')}` : '', params, studentClause }
+}
+
+app.get('/api/secretary/dashboard', requireSecretary, async (request, response, next) => {
+  try {
+    const session = request.session
+    const [summary, notifications, unread] = await Promise.all([
+      pool.query(
+        `SELECT (SELECT count(*)::int FROM titulacion.proyectos) AS projects,
+                (SELECT count(DISTINCT estudiante_id)::int FROM titulacion.proyecto_estudiantes WHERE activo) AS students,
+                (SELECT count(*)::int FROM titulacion.docentes d JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo WHERE d.activo) AS teachers`,
+      ),
+      pool.query(
+        `SELECT id, proyecto_id, tipo, titulo, mensaje, enlace, leida_en, creada_en
+         FROM titulacion.notificaciones WHERE usuario_id = $1 ORDER BY creada_en DESC LIMIT 15`,
+        [session.usuario_id],
+      ),
+      pool.query(`SELECT count(*)::int AS total FROM titulacion.notificaciones WHERE usuario_id = $1 AND leida_en IS NULL`, [session.usuario_id]),
+    ])
+    return response.json({
+      user: sanitizeUser(session),
+      summary: summary.rows[0],
+      notifications: notifications.rows.map(notificationPayload),
+      unreadCount: unread.rows[0].total,
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/projects', requireSecretary, async (request, response, next) => {
+  try {
+    const filters = secretaryFilters(request.query)
+    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+    const result = await pool.query(
+      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, p.registrado_en,
+              f.codigo AS fase_codigo, f.nombre AS fase_nombre, ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
               defense_schedule.defensa_privada_en, defense_schedule.defensa_privada_lugar,
-              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar, defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado
+              defense_schedule.defensa_publica_en, defense_schedule.defensa_publica_lugar,
+              defense_documents.documento_privado_subido, defense_documents.documento_publico_subido, defense_documents.daap_estado, defense_documents.daap_asignado,
+              reviews.primera_revision, reviews.ultima_revision,
+              staff.tutor, staff.revisores, staff.daap,
+              COALESCE(students.estudiantes, '[]'::json) AS estudiantes
        FROM titulacion.proyectos p
-       JOIN titulacion.gestiones g ON g.id = p.gestion_id
-       JOIN titulacion.modalidades_titulacion m ON m.id = p.modalidad_id
        JOIN titulacion.fases f ON f.id = p.fase_actual_id
        JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
        LEFT JOIN LATERAL (
@@ -4047,146 +4328,147 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
          WHERE proyecto_id = p.id
        ) defense_schedule ON true
        ${defenseDocumentsJoin('p')}
-       WHERE p.id = $1`,
-      [projectId],
-    )
-    const project = projectResult.rows[0]
-    if (!project) return response.status(404).json({ message: 'El proyecto no existe.' })
-
-    const [students, staff, assignments, profiles, rounds, statuses, phases, cancellation, closureReadiness] = await Promise.all([
-      pool.query(
-        `SELECT trim(concat(u.nombres, ' ', u.apellidos)) AS name, e.registro_universitario AS registration
-         FROM titulacion.proyecto_estudiantes pe
-         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
-         JOIN titulacion.usuarios u ON u.id = e.usuario_id
-         WHERE pe.proyecto_id = $1 AND pe.activo
-         ORDER BY pe.es_responsable_principal DESC, u.apellidos, u.nombres`,
-        [projectId],
-      ),
-      pool.query(
-        `SELECT d.id, trim(concat(u.nombres, ' ', u.apellidos)) AS name, u.correo,
-                array_agg(r.codigo ORDER BY r.codigo) AS roles
-         FROM titulacion.docentes d
-         JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
-         JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
-         JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
-         WHERE d.activo AND r.codigo IN ('TUTOR', 'REVISOR', 'DAAP')
-         GROUP BY d.id, u.id
-         ORDER BY u.apellidos, u.nombres`,
-      ),
-      pool.query(
-        `SELECT a.id, a.tipo, a.activo, a.fecha_asignacion, a.fecha_fin, a.respondida_en, a.motivo_cambio,
-                d.id AS docente_id, trim(concat(u.nombres, ' ', u.apellidos)) AS docente_nombre, u.correo
+       LEFT JOIN LATERAL (
+         SELECT min(r.decidida_en) AS primera_revision, max(r.decidida_en) AS ultima_revision
+         FROM titulacion.revisiones r
+         JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id
+         JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+         JOIN titulacion.documentos d ON d.id = vd.documento_id
+         WHERE d.proyecto_id = p.id AND r.decision <> 'PENDIENTE'
+       ) reviews ON true
+       LEFT JOIN LATERAL (
+         SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ') FILTER (WHERE a.tipo = 'TUTOR') AS tutor,
+                COALESCE(json_agg(trim(concat(u.nombres, ' ', u.apellidos)) ORDER BY a.tipo) FILTER (WHERE a.tipo IN ('REVISOR_1', 'REVISOR_2')), '[]'::json) AS revisores,
+                string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ') FILTER (WHERE a.tipo = 'DAAP') AS daap
          FROM titulacion.asignaciones_proyecto a
          JOIN titulacion.docentes d ON d.id = a.docente_id
          JOIN titulacion.usuarios u ON u.id = d.usuario_id
-         WHERE a.proyecto_id = $1
-           AND (a.activo OR (a.tipo = 'TUTOR' AND NOT a.activo AND a.fecha_fin IS NULL))
-         ORDER BY CASE a.tipo WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 WHEN 'REVISOR_2' THEN 3 ELSE 4 END,
-                  a.activo DESC, a.fecha_asignacion DESC`,
-        [projectId],
-      ),
-      pool.query(
-        `SELECT d.id AS document_id, d.nombre, vd.id AS version_id, vd.numero_version, vd.nombre_archivo,
-                vd.subida_en, vd.tamano_bytes
-         FROM titulacion.documentos d
-         JOIN titulacion.versiones_documento vd ON vd.documento_id = d.id
-         WHERE d.proyecto_id = $1 AND d.activo AND d.tipo_documento = 'PERFIL_PROYECTO'
-         ORDER BY vd.numero_version DESC`,
-        [projectId],
-      ),
-      pool.query(
-        `SELECT rr.id, rr.numero_ronda, rr.fecha_solicitud, rr.cerrada_en, rr.es_daap,
-                vd.numero_version, d.tipo_documento AS document_type,
-                COALESCE(json_agg(json_build_object(
-                  'id', r.id,
-                  'decision', r.decision,
-                  'decidedAt', r.decidida_en,
-                  'comment', r.comentario_general,
-                  'assignmentType', a.tipo,
-                  'reviewer', trim(concat(u.nombres, ' ', u.apellidos)),
-                  'openObservations', (SELECT count(*)::int FROM titulacion.observaciones o WHERE o.revision_id = r.id AND o.estado = 'ABIERTA')
-                ) ORDER BY a.tipo) FILTER (WHERE r.id IS NOT NULL), '[]'::json) AS revisiones
-         FROM titulacion.rondas_revision rr
-         JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
-         JOIN titulacion.documentos d ON d.id = vd.documento_id
-         LEFT JOIN titulacion.revisiones r ON r.ronda_revision_id = rr.id
-         LEFT JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id
-         LEFT JOIN titulacion.docentes reviewer_docente ON reviewer_docente.id = a.docente_id
-         LEFT JOIN titulacion.usuarios u ON u.id = reviewer_docente.usuario_id
-         WHERE d.proyecto_id = $1
-         GROUP BY rr.id, vd.numero_version, d.tipo_documento
-         ORDER BY rr.fecha_solicitud DESC`,
-        [projectId],
-      ),
-      pool.query(`SELECT codigo, nombre FROM titulacion.estados_proyecto ORDER BY nombre`),
-      pool.query(`SELECT codigo, nombre FROM titulacion.fases WHERE activa ORDER BY orden`),
-      pool.query(
-        `SELECT motivo, detalle, anulado_en
-         FROM titulacion.anulaciones_proyecto
-         WHERE proyecto_id = $1`,
-        [projectId],
-      ),
-      publicDefenseApprovalReadiness(pool, projectId),
-    ])
-
+         WHERE a.proyecto_id = p.id AND a.activo AND a.fecha_fin IS NULL
+       ) staff ON true
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+                  'name', trim(concat(u.nombres, ' ', u.apellidos)), 'email', u.correo,
+                  'registration', e.registro_universitario, 'career', c.nombre
+                ) ORDER BY u.apellidos, u.nombres) AS estudiantes
+         FROM titulacion.proyecto_estudiantes pe
+         JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+         JOIN titulacion.usuarios u ON u.id = e.usuario_id
+         LEFT JOIN titulacion.carreras c ON c.id = e.carrera_id
+         WHERE pe.proyecto_id = p.id AND pe.activo
+       ) students ON true
+       WHERE true ${filters.where}
+       ORDER BY p.registrado_en DESC`,
+      filters.params,
+    )
     return response.json({
-      project: {
-        id: project.id,
-        code: project.codigo_seguimiento,
-        title: project.titulo_tentativo,
-        description: project.descripcion,
-        generalObjective: project.objetivo_general,
-        management: project.gestion_nombre,
-        modality: project.modalidad_nombre,
-        phaseCode: project.fase_codigo,
-        phase: project.fase_nombre,
-        statusCode: project.estado_codigo,
-        status: project.estado_nombre,
-        registeredAt: project.registrado_en,
-        defenses: defenseSchedulesPayload(project),
-      },
-      students: students.rows.map((item) => ({ name: item.name, registration: item.registration })),
-      staff: staff.rows.map((item) => ({ id: item.id, name: item.name, email: item.correo, roles: item.roles })),
-      assignments: assignments.rows.map((item) => ({
-        id: item.id,
-        type: item.tipo,
-        active: item.activo,
-        teacherId: item.docente_id,
-        teacher: item.docente_nombre,
-        email: item.correo,
-        assignedAt: item.fecha_asignacion,
-        finishedAt: item.fecha_fin,
-        respondedAt: item.respondida_en,
-        reason: item.motivo_cambio,
+      projects: result.rows.map((row) => ({
+        id: row.id,
+        code: row.codigo_seguimiento,
+        title: row.titulo_tentativo,
+        statusCode: row.estado_codigo,
+        status: row.estado_nombre,
+        phaseCode: row.fase_codigo,
+        phase: row.fase_nombre,
+        registeredAt: row.registrado_en,
+        firstReviewAt: row.primera_revision ?? null,
+        lastReviewAt: row.ultima_revision ?? null,
+        defenses: defenseSchedulesPayload(row),
+        students: row.estudiantes,
+        tutor: row.tutor ?? null,
+        reviewers: row.revisores,
+        daap: row.daap ?? null,
       })),
-      profiles: profiles.rows.map((item) => ({
-        documentId: item.document_id,
-        versionId: item.version_id,
-        version: item.numero_version,
-        filename: item.nombre_archivo,
-        uploadedAt: item.subida_en,
-        size: Number(item.tamano_bytes),
-      })),
-      rounds: rounds.rows.map((item) => ({
-        id: item.id,
-        number: item.numero_ronda,
-        version: item.numero_version,
-        documentType: item.document_type,
-        requestedAt: item.fecha_solicitud,
-        closedAt: item.cerrada_en,
-        isDaap: Boolean(item.es_daap),
-        reviews: item.revisiones ?? [],
-      })),
-      statuses: statuses.rows.map((item) => ({ code: item.codigo, name: item.nombre })),
-      phases: phases.rows.map((item) => ({ code: item.codigo, name: item.nombre })),
-      closure: projectClosurePayload(project, closureReadiness),
-      cancellation: cancellation.rows[0] ? {
-        reason: cancellation.rows[0].motivo,
-        detail: cancellation.rows[0].detalle,
-        cancelledAt: cancellation.rows[0].anulado_en,
-      } : null,
     })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/students', requireSecretary, async (request, response, next) => {
+  try {
+    const filters = secretaryFilters(request.query)
+    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+    const result = await pool.query(
+      `SELECT e.id AS estudiante_id, trim(concat(su.nombres, ' ', su.apellidos)) AS nombre, su.correo, e.registro_universitario, c.nombre AS carrera,
+              p.codigo_seguimiento, p.titulo_tentativo, ep.codigo AS estado_codigo, ep.nombre AS estado_nombre, p.registrado_en
+       FROM titulacion.proyecto_estudiantes pe
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios su ON su.id = e.usuario_id
+       JOIN titulacion.proyectos p ON p.id = pe.proyecto_id
+       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+       LEFT JOIN titulacion.carreras c ON c.id = e.carrera_id
+       WHERE pe.activo ${filters.where} ${filters.studentClause ? `AND ${filters.studentClause}` : ''}
+       ORDER BY su.apellidos, su.nombres, p.registrado_en DESC`,
+      filters.params,
+    )
+    return response.json({
+      students: result.rows.map((row) => ({
+        studentId: row.estudiante_id,
+        name: row.nombre,
+        email: row.correo,
+        registration: row.registro_universitario,
+        career: row.carrera,
+        projectCode: row.codigo_seguimiento,
+        projectTitle: row.titulo_tentativo,
+        statusCode: row.estado_codigo,
+        status: row.estado_nombre,
+        registeredAt: row.registrado_en,
+      })),
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/teachers', requireSecretary, async (_request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT d.id, trim(concat(u.nombres, ' ', u.apellidos)) AS nombre, u.correo,
+              array_agg(DISTINCT r.codigo) AS roles,
+              (SELECT count(DISTINCT a.proyecto_id)::int FROM titulacion.asignaciones_proyecto a WHERE a.docente_id = d.id AND a.tipo = 'TUTOR' AND a.activo AND a.fecha_fin IS NULL) AS tutor_proyectos,
+              (SELECT count(DISTINCT a.proyecto_id)::int FROM titulacion.asignaciones_proyecto a WHERE a.docente_id = d.id AND a.tipo IN ('REVISOR_1', 'REVISOR_2') AND a.activo AND a.fecha_fin IS NULL) AS revisor_proyectos,
+              (SELECT count(DISTINCT a.proyecto_id)::int FROM titulacion.asignaciones_proyecto a WHERE a.docente_id = d.id AND a.tipo = 'DAAP' AND a.activo AND a.fecha_fin IS NULL) AS daap_proyectos
+       FROM titulacion.docentes d
+       JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
+       JOIN titulacion.usuario_roles ur ON ur.usuario_id = u.id AND ur.activo
+       JOIN titulacion.roles r ON r.id = ur.rol_id AND r.activo
+       WHERE d.activo AND r.codigo IN ('TUTOR', 'REVISOR', 'DAAP')
+       GROUP BY d.id, u.id
+       ORDER BY u.apellidos, u.nombres`,
+    )
+    return response.json({
+      teachers: result.rows.map((row) => ({
+        teacherId: row.id,
+        name: row.nombre,
+        email: row.correo,
+        roles: row.roles,
+        tutorProjects: row.tutor_proyectos,
+        reviewerProjects: row.revisor_proyectos,
+        daapProjects: row.daap_proyectos,
+      })),
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/defense-calendar', requireSecretary, async (request, response, next) => {
+  try {
+    const payload = await defenseCalendarPayload(text(request.query.from), text(request.query.to))
+    if (!payload) return response.status(422).json({ message: 'El rango de fechas no es válido.' })
+    return response.json(payload)
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/projects/:projectId', requireSecretary, async (request, response, next) => {
+  try {
+    const { projectId } = request.params
+    if (!isUuid(projectId)) return response.status(400).json({ message: 'El proyecto no es válido.' })
+    const payload = await adminProjectDetailPayload(projectId)
+    if (!payload) return response.status(404).json({ message: 'El proyecto no existe.' })
+    return response.json(payload)
   } catch (error) {
     return next(error)
   }

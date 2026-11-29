@@ -72,7 +72,13 @@ type AdministratorUser = UserBase & {
   teacherId: null
   registration: null
 }
-type User = StudentUser | TutorUser | ReviewerUser | AdministratorUser
+type SecretaryUser = UserBase & {
+  role: Extract<RoleCode, 'SECRETARIA'>
+  studentId: null
+  teacherId: null
+  registration: null
+}
+type User = StudentUser | TutorUser | ReviewerUser | AdministratorUser | SecretaryUser
 type ReviewParticipant = { assignmentType: string; reviewer: string; decision: string; decidedAt: string | null }
 import { projectTimelineState, timelineSteps, timelineToneLabels, type DefenseSchedules } from './timeline'
 type TutorAssignment = {
@@ -112,7 +118,7 @@ type AppNotification = {
   readAt: string | null
   createdAt: string
 }
-type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes' | '/admin/solicitudes-registro' | '/admin/configuracion' | '/daap' | '/daap/pendientes' | '/daap/revisados'
+type NotificationDestination = '/student' | '/student/proponer-tutor' | '/documentos' | '/tutor' | '/tutor/invitaciones' | '/tutor/proyectos' | '/tutor/defensas-privada' | '/tutor/defensas-publica' | '/revisor' | '/revisor/pendientes' | '/revisor/completados' | '/revisor/defensas-privada' | '/revisor/defensas-publica' | '/admin' | '/admin/nuevos-proyectos' | '/admin/revisiones-por-iniciar' | '/admin/nuevos-docentes' | '/admin/solicitudes-registro' | '/admin/configuracion' | '/daap' | '/daap/pendientes' | '/daap/revisados' | '/secretaria'
 type NotificationTarget = { destination: NotificationDestination; projectId: string | null; type: string }
 type TutorDashboard = {
   user: TutorUser
@@ -374,17 +380,17 @@ function PushToast({ notification, onClose, onOpen }: { notification: AppNotific
 
 function notificationDestination(notification: AppNotification, activeRole: RoleCode): NotificationDestination {
   const { link } = notification
-  const fallback = ({ ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap' } as Partial<Record<RoleCode, NotificationDestination>>)[activeRole] ?? '/student'
+  const fallback = ({ ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap', SECRETARIA: '/secretaria' } as Partial<Record<RoleCode, NotificationDestination>>)[activeRole] ?? '/student'
   const normalized = link === '/tutor/projects' ? '/tutor/proyectos'
     : link === '/reviewer/reviews' ? '/revisor/pendientes'
     : link === '/student/documents' ? '/documentos'
     : link?.startsWith('/proyectos/') ? notification.type === 'REVISION' ? '/documentos' : '/student'
     : link === '/tutor' && ['REVISION_TUTOR_ASIGNADA', 'REVISION_TUTOR_REASIGNADA', 'DEFENSA_PRIVADA_ASIGNADA', 'DEFENSA_PUBLICA_ASIGNADA'].includes(notification.type) ? '/tutor/proyectos'
     : link
-  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes', '/admin/solicitudes-registro', '/admin/configuracion', '/daap', '/daap/pendientes', '/daap/revisados']
+  const destinations: NotificationDestination[] = ['/student', '/student/proponer-tutor', '/documentos', '/tutor', '/tutor/invitaciones', '/tutor/proyectos', '/tutor/defensas-privada', '/tutor/defensas-publica', '/revisor', '/revisor/pendientes', '/revisor/completados', '/revisor/defensas-privada', '/revisor/defensas-publica', '/admin', '/admin/nuevos-proyectos', '/admin/revisiones-por-iniciar', '/admin/nuevos-docentes', '/admin/solicitudes-registro', '/admin/configuracion', '/daap', '/daap/pendientes', '/daap/revisados', '/secretaria']
   if (!destinations.includes(normalized as NotificationDestination)) return fallback
   const destination = normalized as NotificationDestination
-  const destinationRole = destination.startsWith('/tutor') ? 'TUTOR' : destination.startsWith('/revisor') ? 'REVISOR' : destination.startsWith('/admin') ? 'ADMINISTRADOR' : destination.startsWith('/daap') ? 'DAAP' : 'ESTUDIANTE'
+  const destinationRole = destination.startsWith('/tutor') ? 'TUTOR' : destination.startsWith('/revisor') ? 'REVISOR' : destination.startsWith('/admin') ? 'ADMINISTRADOR' : destination.startsWith('/daap') ? 'DAAP' : destination.startsWith('/secretaria') ? 'SECRETARIA' : 'ESTUDIANTE'
   return destinationRole === activeRole ? destination : fallback
 }
 
@@ -432,6 +438,7 @@ function roleLabel(role: RoleCode) {
   if (role === 'ADMINISTRADOR') return 'Administración'
   if (role === 'ESTUDIANTE') return 'Estudiante'
   if (role === 'DAAP') return 'DAAP'
+  if (role === 'SECRETARIA') return 'Secretaría'
   return role[0] + role.slice(1).toLowerCase()
 }
 
@@ -2135,7 +2142,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
   </>
 }
 
-function AdminDefenseCalendar({ month, onMonthChange, onOpenProject }: { month: string; onMonthChange: (month: string) => void; onOpenProject: (projectId: string) => void }) {
+function AdminDefenseCalendar({ month, onMonthChange, onOpenProject, endpoint = '/api/admin/defense-calendar' }: { endpoint?: string; month: string; onMonthChange: (month: string) => void; onOpenProject: (projectId: string) => void }) {
   const [defenses, setDefenses] = useState<AdminCalendarDefense[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
@@ -2152,12 +2159,12 @@ function AdminDefenseCalendar({ month, onMonthChange, onOpenProject }: { month: 
     let cancelled = false
     setIsLoading(true)
     setError('')
-    api<{ defenses: AdminCalendarDefense[] }>(`/api/admin/defense-calendar?from=${from}&to=${to}`)
+    api<{ defenses: AdminCalendarDefense[] }>(`${endpoint}?from=${from}&to=${to}`)
       .then((result) => { if (!cancelled) setDefenses(result.defenses) })
       .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : 'No fue posible cargar el calendario.') })
       .finally(() => { if (!cancelled) setIsLoading(false) })
     return () => { cancelled = true }
-  }, [from, to])
+  }, [endpoint, from, to])
 
   const byDay = new Map<string, AdminCalendarDefense[]>()
   for (const defense of defenses) {
@@ -2233,9 +2240,10 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
     setForm((current) => {
       if (current.roles.includes(role)) return { ...current, roles: current.roles.filter((item) => item !== role) }
       const roles = [...current.roles, role]
-      if (role === 'ESTUDIANTE') return { ...current, roles: roles.filter((item) => item !== 'TUTOR' && item !== 'REVISOR' && item !== 'DAAP') }
-      if (role === 'TUTOR' || role === 'REVISOR' || role === 'DAAP') return { ...current, roles: roles.filter((item) => item !== 'ESTUDIANTE') }
-      return { ...current, roles }
+      if (role === 'SECRETARIA') return { ...current, roles: ['SECRETARIA'] }
+      if (role === 'ESTUDIANTE') return { ...current, roles: roles.filter((item) => item !== 'TUTOR' && item !== 'REVISOR' && item !== 'DAAP' && item !== 'SECRETARIA') }
+      if (role === 'TUTOR' || role === 'REVISOR' || role === 'DAAP') return { ...current, roles: roles.filter((item) => item !== 'ESTUDIANTE' && item !== 'SECRETARIA') }
+      return { ...current, roles: roles.filter((item) => item !== 'SECRETARIA') }
     })
   }
 
@@ -2247,7 +2255,7 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
       const isStudentEmail = /^[^\s@]+@est\.univalle\.edu$/i.test(email)
       const isStaffEmail = /^[^\s@]+@univalle\.edu$/i.test(email)
       if (needsStudent && !isStudentEmail) { setMessage('El correo de un estudiante debe terminar en @est.univalle.edu.'); return }
-      if (!needsStudent && !isStaffEmail) { setMessage('El correo de Tutor, Revisor, DAAP o Administrador debe terminar en @univalle.edu.'); return }
+      if (!needsStudent && !isStaffEmail) { setMessage('El correo de Tutor, Revisor, DAAP, Secretaría o Administrador debe terminar en @univalle.edu.'); return }
     }
     setIsSubmitting(true)
     try {
@@ -2269,7 +2277,7 @@ function AdminUserForm({ user, roles, careers, onCancel, onSave }: { user: Admin
       <label className="form-field"><span>{user ? 'Nueva contraseña' : 'Contraseña'} {!user && <b>*</b>}</span><input autoComplete="new-password" disabled={isSubmitting} minLength={user ? undefined : 8} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} placeholder={user ? 'Déjala vacía para conservarla' : 'Mínimo 8 caracteres'} required={!user} type="password" value={form.password} /></label>
       <label className="form-field admin-toggle-field"><span>Estado</span><span className="admin-switch"><input checked={form.active} disabled={isSubmitting || user?.id === undefined} onChange={(event) => setForm((current) => ({ ...current, active: event.target.checked }))} type="checkbox" />{form.active ? 'Activo' : 'Inactivo'}</span></label>
     </div>
-    <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div>{roles.map((role) => <label className={`admin-role-check role-${role.code.toLowerCase()}`} key={role.code}><input checked={form.roles.includes(role.code)} disabled={isSubmitting} onChange={() => toggleRole(role.code)} type="checkbox" /><span>{role.name}</span></label>)}</div><small>Estudiante puede combinarse con Administrador. Tutor, Revisor, DAAP y Administrador pueden combinarse entre sí.</small></fieldset>
+    <fieldset className="admin-role-fields"><legend>Roles <b>*</b></legend><div>{roles.map((role) => <label className={`admin-role-check role-${role.code.toLowerCase()}`} key={role.code}><input checked={form.roles.includes(role.code)} disabled={isSubmitting} onChange={() => toggleRole(role.code)} type="checkbox" /><span>{role.name}</span></label>)}</div><small>Estudiante puede combinarse con Administrador. Tutor, Revisor, DAAP y Administrador pueden combinarse entre sí. Secretaría no se combina con otros roles.</small></fieldset>
     {needsStudent && <label className="form-field"><span>Carrera <b>*</b></span><select disabled={isSubmitting} onChange={(event) => setForm((current) => ({ ...current, careerId: event.target.value }))} required value={form.careerId}><option value="">Selecciona una carrera</option>{careers.map((career) => <option key={career.id} value={career.id}>{career.name}</option>)}</select></label>}
     {message && <p className="student-message is-visible tutor-message">{message}</p>}
     <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={onCancel} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting || form.roles.length === 0} type="submit">{isSubmitting ? 'Guardando…' : user ? 'Guardar cambios' : 'Crear usuario'}</button></div>
@@ -2617,6 +2625,168 @@ function AdminMailSettings({ onMessage }: { onMessage: (message: string) => void
   </form>
 }
 
+type SecretaryDashboard = { user: SecretaryUser; summary: { projects: number; students: number; teachers: number }; notifications: AppNotification[]; unreadCount: number }
+type SecretaryProject = {
+  id: string; code: string; title: string; statusCode: string; status: string; phaseCode: string; phase: string
+  registeredAt: string; firstReviewAt: string | null; lastReviewAt: string | null
+  defenses: DefenseSchedules
+  students: { name: string; email: string; registration: string | null; career: string | null }[]
+  tutor: string | null; reviewers: string[]; daap: string | null
+}
+type SecretaryStudent = { studentId: string; name: string; email: string; registration: string | null; career: string | null; projectCode: string; projectTitle: string; statusCode: string; status: string; registeredAt: string }
+type SecretaryTeacher = { teacherId: string; name: string; email: string; roles: ('TUTOR' | 'REVISOR' | 'DAAP')[]; tutorProjects: number; reviewerProjects: number; daapProjects: number }
+const emptySecretaryFilters = { desde: '', hasta: '', dia: '', mes: '', anio: '', estado: '', estudiante: '', tutorId: '', revisorId: '', defensaDesde: '', defensaHasta: '' }
+type SecretaryFilters = typeof emptySecretaryFilters
+
+function secretaryQuery(filters: SecretaryFilters) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim())
+  const query = params.toString()
+  return query ? `?${query}` : ''
+}
+
+function daapStatusLabel(status: string | null | undefined) {
+  return ({ APROBADO: 'Aprobado', OBSERVADO: 'Rechazado', PENDIENTE: 'Pendiente', NO_APLICA: 'No aplica' } as Record<string, string>)[status ?? ''] ?? '—'
+}
+
+function SecretaryFilterBar({ draft, teachers, statuses, isLoading, onChange, onApply, onClear }: { draft: SecretaryFilters; teachers: SecretaryTeacher[]; statuses: [string, string][]; isLoading: boolean; onChange: (filters: SecretaryFilters) => void; onApply: () => void; onClear: () => void }) {
+  const field = (key: keyof SecretaryFilters, label: string, type: string, extra: Record<string, string | number> = {}) => <label className="form-field"><span>{label}</span><input {...extra} onChange={(event) => onChange({ ...draft, [key]: event.target.value })} type={type} value={draft[key]} /></label>
+  return <form aria-label="Filtros" className="admin-operation-card secretary-filters" onSubmit={(event) => { event.preventDefault(); onApply() }}>
+    <div className="secretary-filter-grid">
+      {field('desde', 'Registro desde', 'date')}
+      {field('hasta', 'Registro hasta', 'date')}
+      {field('dia', 'Día de registro', 'date')}
+      {field('mes', 'Mes de registro', 'month')}
+      {field('anio', 'Año de registro', 'number', { min: 2000, max: 2100, placeholder: 'AAAA' })}
+      <label className="form-field"><span>Estado</span><select onChange={(event) => onChange({ ...draft, estado: event.target.value })} value={draft.estado}><option value="">Todos</option>{statuses.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
+      {field('estudiante', 'Estudiante (nombre o correo)', 'search', { maxLength: 100 })}
+      <label className="form-field"><span>Tutor</span><select onChange={(event) => onChange({ ...draft, tutorId: event.target.value })} value={draft.tutorId}><option value="">Todos</option>{teachers.filter((item) => item.roles.includes('TUTOR')).map((item) => <option key={item.teacherId} value={item.teacherId}>{item.name}</option>)}</select></label>
+      <label className="form-field"><span>Revisor</span><select onChange={(event) => onChange({ ...draft, revisorId: event.target.value })} value={draft.revisorId}><option value="">Todos</option>{teachers.filter((item) => item.roles.includes('REVISOR')).map((item) => <option key={item.teacherId} value={item.teacherId}>{item.name}</option>)}</select></label>
+      {field('defensaDesde', 'Defensa desde', 'date')}
+      {field('defensaHasta', 'Defensa hasta', 'date')}
+    </div>
+    <div className="secretary-filter-actions"><button className="primary-button" disabled={isLoading} type="submit">Aplicar filtros</button><button className="secondary-button" disabled={isLoading} onClick={onClear} type="button">Limpiar</button></div>
+  </form>
+}
+
+function SecretaryProjectDetail({ projectId }: { projectId: string }) {
+  const [detail, setDetail] = useState<AdminProjectDetail | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    setDetail(null)
+    setError('')
+    api<AdminProjectDetail>(`/api/secretary/projects/${projectId}`)
+      .then((result) => { if (active) setDetail(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'No fue posible cargar el proyecto.') })
+    return () => { active = false }
+  }, [projectId])
+  if (error) return <p className="student-message is-visible tutor-message" role="alert">{error}</p>
+  if (!detail) return <section className="documents-loading">Cargando…</section>
+  const current = (types: string[]) => detail.assignments.filter((item) => types.includes(item.type) && (item.active || (item.type === 'TUTOR' && !item.finishedAt))).map((item) => item.teacher)
+  const { defenses } = detail.project
+  return <>
+    <div className="student-title-row admin-title"><div><h1>{detail.project.title}</h1><p>{detail.project.code} · {detail.project.management} · {detail.project.modality}</p></div><span className={`admin-status status-${detail.project.statusCode.toLocaleLowerCase()}`}>{detail.project.phase} · {detail.project.status}</span></div>
+    <ProjectPhaseTimeline phaseCode={detail.project.phaseCode} statusCode={detail.project.statusCode} defenses={defenses} tutorInvitationPending={detail.assignments.some((item) => item.type === 'TUTOR' && !item.active && !item.finishedAt)} />
+    <section className="admin-project-context"><div><small>Estudiante{detail.students.length === 1 ? '' : 's'}</small><strong>{detail.students.map((item) => item.name).join(', ') || 'Sin estudiante asignado'}</strong><span>{detail.students.map((item) => item.registration).join(', ')}</span></div><div><small>Objetivo general</small><p>{detail.project.generalObjective}</p></div></section>
+    <section className="admin-operation-card"><div className="admin-operation-heading"><Icon name="user" /><div><h2>Responsables</h2></div></div>
+      <div className="admin-user-details"><div><small>Tutor</small><strong>{current(['TUTOR']).join(', ') || 'Sin tutor asignado'}</strong></div><div><small>Revisores</small><strong>{current(['REVISOR_1', 'REVISOR_2']).join(', ') || 'Sin revisores asignados'}</strong></div><div><small>DAAP</small><strong>{current(['DAAP']).join(', ') || 'Sin DAAP asignado'}</strong><span>Estado DAAP: {daapStatusLabel(defenses.private.daapStatus)}</span></div></div>
+    </section>
+    <section className="admin-operation-card"><div className="admin-operation-heading"><Icon name="clipboard" /><div><h2>Defensas</h2></div></div>
+      <div className="admin-user-details"><div><small>Defensa privada</small><strong>{defenses.private.scheduledAt ? formatDate(defenses.private.scheduledAt) : 'Sin programar'}</strong><span>{defenses.private.location ?? ''}</span></div><div><small>Defensa pública</small><strong>{defenses.public.scheduledAt ? formatDate(defenses.public.scheduledAt) : 'Sin programar'}</strong><span>{defenses.public.location ?? ''}</span></div></div>
+    </section>
+    <section className="admin-operation-card"><div className="admin-operation-heading"><Icon name="file" /><div><h2>Historial de versiones</h2></div></div><VersionHistory projectId={projectId} /></section>
+  </>
+}
+
+function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDashboard; onLogout: () => Promise<void>; sessionActions: ReactNode }) {
+  const [view, setView] = useState<'projects' | 'students' | 'teachers' | 'calendar'>('projects')
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [draft, setDraft] = useState<SecretaryFilters>(emptySecretaryFilters)
+  const [applied, setApplied] = useState<SecretaryFilters>(emptySecretaryFilters)
+  const [projects, setProjects] = useState<SecretaryProject[]>([])
+  const [students, setStudents] = useState<SecretaryStudent[]>([])
+  const [teachers, setTeachers] = useState<SecretaryTeacher[]>([])
+  const [statuses, setStatuses] = useState<Record<string, string>>({})
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [calendarMonth, setCalendarMonth] = useState(() => defenseInputParts(new Date().toISOString()).date.slice(0, 7))
+
+  useEffect(() => {
+    api<{ teachers: SecretaryTeacher[] }>('/api/secretary/teachers').then((result) => setTeachers(result.teachers)).catch((reason) => setError(reason instanceof Error ? reason.message : 'No fue posible cargar los docentes.'))
+  }, [])
+
+  useEffect(() => {
+    if (view !== 'projects' && view !== 'students') return
+    let active = true
+    setIsLoading(true)
+    setError('')
+    const request = view === 'projects'
+      ? api<{ projects: SecretaryProject[] }>(`/api/secretary/projects${secretaryQuery(applied)}`).then((result) => {
+        if (!active) return
+        setProjects(result.projects)
+        setStatuses((current) => ({ ...current, ...Object.fromEntries(result.projects.map((item) => [item.statusCode, item.status])) }))
+      })
+      : api<{ students: SecretaryStudent[] }>(`/api/secretary/students${secretaryQuery(applied)}`).then((result) => { if (active) setStudents(result.students) })
+    request.catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'No fue posible cargar la información.') }).finally(() => { if (active) setIsLoading(false) })
+    return () => { active = false }
+  }, [view, applied])
+
+  const go = (next: typeof view) => { setSelectedProjectId(''); setView(next) }
+  const heading = view === 'projects' ? 'Proyectos' : view === 'students' ? 'Estudiantes' : view === 'teachers' ? 'Docentes' : 'Calendario de defensas'
+  const filterBar = <SecretaryFilterBar draft={draft} isLoading={isLoading} onApply={() => setApplied(draft)} onChange={setDraft} onClear={() => { setDraft(emptySecretaryFilters); setApplied(emptySecretaryFilters) }} statuses={Object.entries(statuses).sort((a, b) => a[1].localeCompare(b[1], 'es'))} teachers={teachers} />
+
+  return <main className="student-page admin-page">
+    <PortalSidebar className="admin-sidebar">
+      <div>
+        <PortalBrand />
+        <nav aria-label="Navegación de Secretaría" className="student-nav">
+          <button className={view === 'projects' ? 'is-active' : ''} onClick={() => go('projects')} type="button"><Icon name="clipboard" /><span>Proyectos</span></button>
+          <button className={view === 'students' ? 'is-active' : ''} onClick={() => go('students')} type="button"><Icon name="user" /><span>Estudiantes</span></button>
+          <button className={view === 'teachers' ? 'is-active' : ''} onClick={() => go('teachers')} type="button"><Icon name="user" /><span>Docentes</span></button>
+          <button className={view === 'calendar' ? 'is-active' : ''} onClick={() => go('calendar')} type="button"><Icon name="file" /><span>Calendario</span></button>
+        </nav>
+      </div>
+      <div className="sidebar-bottom"><button className="logout-button" onClick={() => void onLogout()} type="button"><Icon name="exit" />Cerrar sesión</button></div>
+    </PortalSidebar>
+
+    <section className="student-content">
+      <header className="student-header"><div className="mobile-student-brand"><BrandLogo /></div>{sessionActions}</header>
+      <div className="student-main admin-main" key={selectedProjectId || view}>
+        {selectedProjectId ? <>
+          <button className="text-button admin-back" onClick={() => setSelectedProjectId('')} type="button">← Volver a {heading.toLocaleLowerCase('es')}</button>
+          <SecretaryProjectDetail projectId={selectedProjectId} />
+        </> : <>
+          <div className="student-title-row admin-title"><div><h1>{heading}</h1><p>Consulta de solo lectura.</p></div></div>
+          <section className="admin-stats secretary-stats"><div><small>Proyectos registrados</small><strong>{data.summary.projects}</strong></div><div><small>Estudiantes con proyecto</small><strong>{data.summary.students}</strong></div><div><small>Docentes</small><strong>{data.summary.teachers}</strong></div></section>
+          {error && <p className="student-message is-visible tutor-message" role="alert">{error}</p>}
+          {(view === 'projects' || view === 'students') && filterBar}
+          {view === 'projects' && (isLoading ? <section className="documents-loading">Cargando…</section> : projects.length === 0 ? <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos con estos filtros.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
+            <thead><tr><th>Proyecto</th><th>Estado</th><th>Registro</th><th>Revisiones</th><th>Defensas</th><th>Estudiantes</th><th>Tutor</th><th>Revisores</th><th>DAAP</th></tr></thead>
+            <tbody>{projects.map((project) => <tr key={project.id}>
+              <td><button className="text-button" onClick={() => setSelectedProjectId(project.id)} type="button">{project.code}</button><span>{project.title}</span></td>
+              <td><span className={`admin-status status-${project.statusCode.toLocaleLowerCase()}`}>{project.status}</span><span>{project.phase}</span></td>
+              <td>{formatDate(project.registeredAt)}</td>
+              <td>{project.firstReviewAt ? <>Primera: {formatDate(project.firstReviewAt)}<span>Última: {formatDate(project.lastReviewAt ?? project.firstReviewAt)}</span></> : 'Sin revisiones'}</td>
+              <td>Privada: {project.defenses.private.scheduledAt ? formatDate(project.defenses.private.scheduledAt) : 'sin programar'}<span>Pública: {project.defenses.public.scheduledAt ? formatDate(project.defenses.public.scheduledAt) : 'sin programar'}</span><span>DAAP: {daapStatusLabel(project.defenses.private.daapStatus)}</span></td>
+              <td>{project.students.map((student) => <span key={student.email}>{student.name}{student.registration ? ` · ${student.registration}` : ''}{student.career ? ` · ${student.career}` : ''}</span>)}</td>
+              <td>{project.tutor ?? '—'}</td>
+              <td>{project.reviewers.length > 0 ? project.reviewers.map((name) => <span key={name}>{name}</span>) : '—'}</td>
+              <td>{project.daap ?? '—'}</td>
+            </tr>)}</tbody></table></div>)}
+          {view === 'students' && (isLoading ? <section className="documents-loading">Cargando…</section> : students.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay estudiantes con estos filtros.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
+            <thead><tr><th>Estudiante</th><th>Matrícula</th><th>Carrera</th><th>Proyecto</th><th>Estado</th><th>Registro</th></tr></thead>
+            <tbody>{students.map((student) => <tr key={`${student.studentId}-${student.projectCode}`}><td>{student.name}<span>{student.email}</span></td><td>{student.registration ?? '—'}</td><td>{student.career ?? '—'}</td><td>{student.projectCode}<span>{student.projectTitle}</span></td><td><span className={`admin-status status-${student.statusCode.toLocaleLowerCase()}`}>{student.status}</span></td><td>{formatDate(student.registeredAt)}</td></tr>)}</tbody></table></div>)}
+          {view === 'teachers' && (teachers.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay docentes registrados.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
+            <thead><tr><th>Docente</th><th>Roles</th><th>Proyectos como tutor</th><th>Proyectos como revisor</th><th>Proyectos como DAAP</th></tr></thead>
+            <tbody>{teachers.map((teacher) => <tr key={teacher.teacherId}><td>{teacher.name}<span>{teacher.email}</span></td><td>{teacher.roles.map((role) => roleLabel(role)).join(', ')}</td><td>{teacher.tutorProjects}</td><td>{teacher.reviewerProjects}</td><td>{teacher.daapProjects}</td></tr>)}</tbody></table></div>)}
+          {view === 'calendar' && <AdminDefenseCalendar endpoint="/api/secretary/defense-calendar" month={calendarMonth} onMonthChange={setCalendarMonth} onOpenProject={setSelectedProjectId} />}
+        </>}
+      </div>
+    </section>
+  </main>
+}
+
 function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarget, onNavigationHandled }: { data: AdminDashboard; onLogout: () => Promise<void>; onRefresh: () => Promise<void>; sessionActions: ReactNode; navigationTarget: NotificationTarget | null; onNavigationHandled: () => void }) {
   const [view, setView] = useState<'home' | 'projects' | 'review-starts' | 'new-teachers' | 'registration-requests' | 'settings' | 'defenses-private' | 'defenses-public' | 'calendar' | 'users'>('home')
   const [calendarMonth, setCalendarMonth] = useState(() => defenseInputParts(new Date().toISOString()).date.slice(0, 7))
@@ -2846,7 +3016,7 @@ function AdminPortal({ data, onLogout, onRefresh, sessionActions, navigationTarg
 }
 
 function App() {
-  const [data, setData] = useState<Bootstrap | TutorDashboard | ReviewerDashboard | AdminDashboard | null>(null)
+  const [data, setData] = useState<Bootstrap | TutorDashboard | ReviewerDashboard | AdminDashboard | SecretaryDashboard | null>(null)
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
@@ -2886,6 +3056,14 @@ function App() {
     const notificationsRequest = api<NotificationsResponse>('/api/notifications')
     if (session.user.role === 'ADMINISTRADOR') {
       const [dashboard, notificationData] = await Promise.all([api<AdminDashboard>('/api/admin/dashboard'), notificationsRequest])
+      if (version !== portalVersion.current) return
+      setConnectionError('')
+      setData(dashboard)
+      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+      return
+    }
+    if (session.user.role === 'SECRETARIA') {
+      const [dashboard, notificationData] = await Promise.all([api<SecretaryDashboard>('/api/secretary/dashboard'), notificationsRequest])
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
@@ -3047,7 +3225,8 @@ function App() {
   else if (!data && connectionError) content = <main className="app-loading"><div role="status"><p>{connectionError}</p><button className="primary-button" onClick={() => void loadPortal().catch(portalError)} type="button">Reintentar conexión</button></div></main>
   else if (!data || isPasswordResetFlow) content = <LoginView onAuthenticated={loadPortal} onPasswordReset={() => { setData(null); setNotifications([]); setIsPasswordResetFlow(false) }} />
   else if ('pendingReviews' in data) content = <ReviewerPortal mode={data.user.role === 'DAAP' ? 'DAAP' : 'REVISOR'} data={data} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
-  else if ('summary' in data) content = <AdminPortal data={data} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
+  else if (data.user.role === 'SECRETARIA') content = <SecretaryPortal data={data as SecretaryDashboard} onLogout={handleLogout} sessionActions={sessionActions(data.user)} />
+  else if ('summary' in data) content = <AdminPortal data={data as AdminDashboard} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else if ('invitations' in data) content = <TutorPortal data={data} onNotificationClick={handleNotificationClick} navigationTarget={navigationTarget} onNavigationHandled={() => setNavigationTarget(null)} onLogout={handleLogout} onRefresh={loadPortal} sessionActions={sessionActions(data.user)} />
   else content = view === 'home'
     ? <HomeView data={data} navigationTarget={navigationTarget} onDocuments={() => setView('documents')} onLogout={handleLogout} onProject={() => setView('project')} onRefresh={loadPortal} onNavigationHandled={() => setNavigationTarget(null)} sessionActions={sessionActions(data.user)} />
