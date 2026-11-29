@@ -114,7 +114,7 @@ try {
   const secretaryEmail = email('secretaria')
   const newSecretary = (roles, address = secretaryEmail) => ({ firstName: 'QA', lastName: 'Secretaria', email: address, phone: '70000000', password, roles, active: true })
   await expect(await postUser(newSecretary(['SECRETARIA']), adminSession.cookie), 201, 'create-secretary')
-  await expect(await postUser(newSecretary(['SECRETARIA', 'TUTOR'], email('mezcla')), adminSession.cookie), 422, 'create-secretary-combo')
+  assert.equal((await (await expect(await postUser(newSecretary(['SECRETARIA', 'TUTOR'], email('mezcla')), adminSession.cookie), 422, 'create-secretary-combo')).json()).message, 'El rol Secretaría no puede combinarse con otros roles.', 'create-secretary-combo: mensaje')
 
   // login
   const secretary = await login(secretaryEmail)

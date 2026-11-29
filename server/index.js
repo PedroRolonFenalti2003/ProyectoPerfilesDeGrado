@@ -427,7 +427,7 @@ function accountKind(email) {
 function staffDomainMessage(email, roles) {
   const kind = accountKind(email)
   if (roles.includes('ESTUDIANTE')) return kind === 'ESTUDIANTE' ? null : 'El correo de un estudiante debe terminar en @est.univalle.edu.'
-  return kind === 'DOCENTE' ? null : 'El correo de Tutor, Revisor, DAAP o Administrador debe terminar en @univalle.edu.'
+  return kind === 'DOCENTE' ? null : 'El correo de Tutor, Revisor, DAAP, Secretaría o Administrador debe terminar en @univalle.edu.'
 }
 
 export function initializeServerless() {
@@ -2813,7 +2813,7 @@ app.post('/api/push/test', requireSession, async (request, response, next) => {
     if (recent.rowCount) { await client.query('ROLLBACK'); return response.status(429).json({ message: 'Espera un minuto antes de enviar otra prueba.' }) }
     const devices = await client.query(`SELECT id FROM titulacion.suscripciones_push WHERE usuario_id = $1 AND activa LIMIT 1`, [request.session.usuario_id])
     if (!devices.rowCount) { await client.query('ROLLBACK'); return response.status(422).json({ message: 'Primero activa los avisos en este dispositivo.' }) }
-    const links = { ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap' }
+    const links = { ESTUDIANTE: '/student', TUTOR: '/tutor', REVISOR: '/revisor', ADMINISTRADOR: '/admin', DAAP: '/daap', SECRETARIA: '/secretaria' }
     const id = await createNotification(client, { userId: request.session.usuario_id, type: 'PRUEBA_PUSH', title: 'Prueba de notificaciones', message: 'Este aviso permite comprobar la recepción en tu dispositivo.', link: links[request.session.rol_codigo] })
     await client.query('COMMIT')
     return response.status(201).json({ id, message: 'Prueba registrada y encolada. Comprueba si aparece en las notificaciones del teléfono; el registro no confirma su recepción.' })
@@ -2947,7 +2947,7 @@ app.post('/api/admin/users', requireAdministrator, async (request, response, nex
       return response.status(422).json({ message: 'Completa nombres, apellidos, correo válido, contraseña de al menos 8 caracteres y al menos un rol.' })
     }
     if (hasIncompatibleRoleCombination(roles)) {
-      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
+      return response.status(422).json({ message: roles.includes('SECRETARIA') ? 'El rol Secretaría no puede combinarse con otros roles.' : 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
     }
     const domainMessage = staffDomainMessage(email, roles)
     if (domainMessage) return response.status(422).json({ message: domainMessage })
@@ -3029,7 +3029,7 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
       return response.status(422).json({ message: 'Completa los datos básicos, selecciona al menos un rol y define el estado del usuario.' })
     }
     if (hasIncompatibleRoleCombination(roles)) {
-      return response.status(422).json({ message: 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
+      return response.status(422).json({ message: roles.includes('SECRETARIA') ? 'El rol Secretaría no puede combinarse con otros roles.' : 'Un estudiante solo puede combinar su rol con Administrador. Tutor, Revisor y DAAP se asignan a perfiles docentes.' })
     }
     if (typeof password !== 'undefined' && typeof password !== 'string') return response.status(422).json({ message: 'La contraseña no es válida.' })
     if (typeof password === 'string' && password.length > 0 && password.length < 8) return response.status(422).json({ message: 'La nueva contraseña debe tener al menos 8 caracteres.' })
