@@ -6119,11 +6119,13 @@ app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', re
 function versionReviewStatus(rounds) {
   if (!rounds.length) return 'SIN_REVISION'
   if (rounds.some((round) => !round.closedAt)) return 'PENDIENTE'
-  // Una ronda cerrada sin dictámenes o con alguno PENDIENTE (anulación, datos legados) no cuenta como revisada.
-  const reviewed = rounds.filter((round) => round.decisions.length > 0 && !round.decisions.includes('PENDIENTE'))
+  // Una ronda cerrada sin ninguna decisión emitida (anulación, datos legados) no cuenta como revisada.
+  const reviewed = rounds.filter((round) => round.decisions.some((decision) => decision !== 'PENDIENTE'))
   if (!reviewed.length) return 'SIN_REVISION'
-  const latest = reviewed.reduce((a, b) => (new Date(b.closedAt) > new Date(a.closedAt) ? b : a))
-  return latest.decisions.some((decision) => decision === 'OBSERVADO' || decision === 'RECHAZADO') ? 'OBSERVADA' : 'APROBADA'
+  const latest = reviewed.reduce((x, y) => (new Date(y.closedAt) > new Date(x.closedAt) ? y : x))
+  if (latest.decisions.some((decision) => decision === 'OBSERVADO' || decision === 'RECHAZADO')) return 'OBSERVADA'
+  // APROBADO mezclado con PENDIENTE (cierre incompleto): no se puede afirmar que esté aprobada.
+  return latest.decisions.every((decision) => decision === 'APROBADO') ? 'APROBADA' : 'SIN_REVISION'
 }
 
 // Historial por versión de todos los documentos del proyecto, con las revisiones y adjuntos de cada versión.

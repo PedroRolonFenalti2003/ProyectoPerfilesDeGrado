@@ -241,6 +241,13 @@ try {
   assert.notEqual(voided.status, 'APROBADA', 'I-1: ronda anulada no es APROBADA')
   assert.equal(voided.status, 'SIN_REVISION', 'I-1: ronda anulada es SIN_REVISION')
 
+  // Ronda cerrada con R1 OBSERVADO y el tutor PENDIENTE (tutor reemplazado o cierre por el primer rechazo) sigue OBSERVADA.
+  const E = await makeProject('e')
+  const profileE = await E.addDocument('PERFIL_PROYECTO', 'Perfil QA', cat.registro_id)
+  await E.addRound(await E.addVersion(profileE, 1), 1, { phaseId: cat.registro_id, closedDaysAgo: 1, reviews: [{ type: 'TUTOR' }, { type: 'REVISOR_1', decision: 'OBSERVADO', observation: 'Rechazo temprano.' }, { type: 'REVISOR_2' }] })
+  const earlyClose = (await (await expect(await get(`/api/projects/${E.projectId}/history`, admin.cookie), 200, 'cierre por primer rechazo')).json()).documents[0].versions[0]
+  assert.equal(earlyClose.status, 'OBSERVADA', 'cierre por primer rechazo: OBSERVADA')
+
   // M-1: una observación ABIERTA de una ronda anterior no bloquea la subida.
   const D = await makeProject('d', { phaseId: cat.registro_id, stateCode: 'OBSERVADO' })
   const profileD = await D.addDocument('PERFIL_PROYECTO', 'Perfil QA', cat.registro_id)
