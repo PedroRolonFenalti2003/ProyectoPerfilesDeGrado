@@ -56,7 +56,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 6 },
 })
-const reviewAttachmentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1 } })
+const reviewAttachmentUpload = multer({ storage: multer.memoryStorage(), defParamCharset: 'utf8', limits: { fileSize: 4 * 1024 * 1024, files: 1 } })
 
 app.disable('x-powered-by')
 app.use(express.json({ limit: '1mb' }))
@@ -845,7 +845,7 @@ async function saveReviewAttachment(databaseClient, { reviewId, file, userId }) 
 
 async function roundHasAttachment(databaseClient, roundId) {
   return (await databaseClient.query(
-    `SELECT 1 FROM titulacion.adjuntos_revision a JOIN titulacion.revisiones r ON r.id = a.revision_id WHERE r.ronda_revision_id = $1 LIMIT 1`, [roundId],
+    `SELECT 1 FROM titulacion.adjuntos_revision a JOIN titulacion.revisiones r ON r.id = a.revision_id WHERE r.ronda_revision_id = $1 AND r.decision IN ('OBSERVADO', 'RECHAZADO') LIMIT 1`, [roundId],
   )).rowCount > 0
 }
 
@@ -5347,7 +5347,7 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, ...reviewAt
     const requestBody = reviewRequestBody(request)
     const decision = text(requestBody?.decision).toUpperCase()
     const generalComment = text(requestBody?.generalComment)
-    const observations = Array.isArray(requestBody?.observations) ? request.body.observations.map(text).filter(Boolean).slice(0, 20) : []
+    const observations = Array.isArray(requestBody?.observations) ? requestBody.observations.map(text).filter(Boolean).slice(0, 20) : []
     const profileFormatCriteria = reviewMatrix(requestBody?.formatCriteria, reviewFormatCriteria, ['SI', 'NO'])
     const profileBackgroundCriteria = reviewMatrix(requestBody?.backgroundCriteria, reviewBackgroundCriteria, ['MALO', 'REGULAR', 'BUENO'])
     const privateBackgroundCriteria = reviewMatrix(requestBody?.backgroundCriteria, privateDefenseCriteria, ['MALO', 'REGULAR', 'BUENO'])

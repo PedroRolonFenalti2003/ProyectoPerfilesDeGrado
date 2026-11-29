@@ -156,6 +156,14 @@ try {
   const notice = (await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'REVISION_DEVUELTA' AND usuario_id = $2`, [A.projectId, A.student.userId])).rows
   assert.equal(notice.length, 1, 'notice-mentions-attachment: un aviso al estudiante')
   assert.match(notice[0].mensaje, /archivo adjunto/, 'notice-mentions-attachment: texto')
+  // tutor-multipart: dictamen del tutor con adjunto y observaciones (proyecto C), nombre con tildes y ñ
+  const C = await makeProject('c')
+  await expect(await multipart(`/api/tutor/projects/${C.projectId}/formulario2`, body({ decision: 'OBSERVADO', observations: ['Ajustar objetivos.'], formatCriteria: matrix(formatCodes, 'NO') }), { name: 'corrección_ñ.pdf', content: pdf(2048) }, tutor.cookie), 200, 'tutor-multipart')
+  const tutorAttachment = await attachmentsOf(C.reviews.TUTOR)
+  assert.equal(tutorAttachment.length, 1, 'tutor-multipart: 1 adjunto')
+  assert.equal(tutorAttachment[0].nombre_archivo, 'corrección_ñ.pdf', 'tutor-multipart: nombre UTF-8 exacto')
+  const utf8Download = await expect(await fetch(`${apiUrl}/api/projects/${C.projectId}/review-attachments/${tutorAttachment[0].id}/download`, { headers: { Cookie: admin.cookie } }), 200, 'utf8-download')
+  assert.match(utf8Download.headers.get('content-disposition') ?? '', /filename\*=UTF-8''correcci%C3%B3n_%C3%B1\.pdf/, 'utf8-download: filename* UTF-8')
   // download-student
   const attachmentId = stored[0].id
   const downloadPath = `/api/projects/${A.projectId}/review-attachments/${attachmentId}/download`
