@@ -143,6 +143,7 @@ async function cleanup() {
       await client.query('DELETE FROM titulacion.auditoria WHERE proyecto_id = $1', [projectId])
       await client.query('DELETE FROM titulacion.asignaciones_proyecto WHERE proyecto_id = $1', [projectId])
       await client.query('DELETE FROM titulacion.historial_estados WHERE proyecto_id = $1', [projectId])
+      await client.query('DELETE FROM titulacion.rondas_revision WHERE version_documento_id IN (SELECT vd.id FROM titulacion.versiones_documento vd JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = $1)', [projectId])
       await client.query('DELETE FROM titulacion.documentos WHERE proyecto_id = $1', [projectId])
       await client.query('DELETE FROM titulacion.objetivos_especificos WHERE proyecto_id = $1', [projectId])
       await client.query('DELETE FROM titulacion.proyecto_estudiantes WHERE proyecto_id = $1', [projectId])
@@ -318,6 +319,21 @@ try {
     [projectId],
   )
   assert.equal(emailQueue.rows[0].total, 2, 'No se registraron los avisos de correo para ambas invitaciones')
+  // formulario2-review-not-open: un tutor reemplazado o una ronda cerrada no pueden registrar el Formulario 2
+  const formulario2 = { decision: 'OBSERVADO', generalComment: 'QA', observations: ['Observación QA.'] }
+  const sendFormulario2 = () => fetch(`${apiUrl}/api/tutor/projects/${projectId}/formulario2`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: tutorCookie }, body: JSON.stringify(formulario2) })
+  const projectState = async () => (await pool.query(`SELECT p.estado_actual_id, p.fase_actual_id, (SELECT count(*)::int FROM titulacion.revisiones r JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id) AS reviews FROM titulacion.proyectos p WHERE p.id = $1`, [projectId])).rows[0]
+  await pool.query(`UPDATE titulacion.proyectos SET estado_actual_id = (SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'EN_DOCUMENTO_PRIVADO') WHERE id = $1`, [projectId])
+  const beforeReplaced = await projectState()
+  const replaced = await (await expect(await sendFormulario2(), 409, 'Tutor reemplazado sin asignación activa')).json()
+  assert.equal(replaced.code, 'REVIEW_NOT_OPEN', 'El tutor reemplazado no recibió REVIEW_NOT_OPEN')
+  assert.equal(replaced.message, 'No hay una revisión abierta para este tutor.', 'Texto de REVIEW_NOT_OPEN')
+  assert.deepEqual(await projectState(), beforeReplaced, 'El tutor reemplazado cambió el proyecto')
+  await pool.query(`INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo, respondida_en, motivo_cambio) SELECT $1, d.id, 'TUTOR', $2, true, now(), 'QA ronda cerrada.' FROM titulacion.docentes d WHERE d.usuario_id = $3`, [projectId, studentUserId, tutorUserId])
+  await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id, cerrada_en) SELECT vd.id, p.fase_actual_id, 1, $2, now() FROM titulacion.versiones_documento vd JOIN titulacion.documentos d ON d.id = vd.documento_id JOIN titulacion.proyectos p ON p.id = d.proyecto_id WHERE d.proyecto_id = $1 LIMIT 1`, [projectId, studentUserId])
+  const closedRound = await (await expect(await sendFormulario2(), 409, 'Ronda de perfil cerrada')).json()
+  assert.equal(closedRound.code, 'REVIEW_NOT_OPEN', 'La ronda cerrada no recibió REVIEW_NOT_OPEN')
+  assert.deepEqual(await projectState(), beforeReplaced, 'La ronda cerrada cambió el proyecto')
   console.log(`QA tutor aprobado: invitación, campanita, aceptación, acceso y cola de correo verificados (${registered.project.code}).`)
 } finally {
   if (studentCookie) await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: studentCookie } }).catch(() => undefined)

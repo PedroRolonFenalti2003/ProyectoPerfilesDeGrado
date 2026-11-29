@@ -234,14 +234,18 @@ try {
   await pool.query(`UPDATE titulacion.rondas_revision SET fecha_solicitud = now() - interval '49 hours' WHERE id = $1`, [roundPayload.roundId])
   await pool.query(`UPDATE titulacion.asignaciones_proyecto SET fecha_asignacion = now() - interval '49 hours', respondida_en = CASE WHEN tipo = 'TUTOR' THEN now() - interval '49 hours' ELSE respondida_en END WHERE proyecto_id = $1 AND activo`, [projectId])
   const reminderClient = await pool.connect()
+  const countReminders = async () => (await pool.query(`SELECT count(*)::int AS total FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'RECORDATORIO_REVISION_PENDIENTE'`, [projectId])).rows[0].total
   let remindersSent = 0
   let repeatedReminders = 0
   try {
-    remindersSent = await runPendingReviewReminders({ databaseClient: reminderClient })
-    repeatedReminders = await runPendingReviewReminders({ databaseClient: reminderClient })
+    await runPendingReviewReminders({ databaseClient: reminderClient })
+    remindersSent = await countReminders()
+    await runPendingReviewReminders({ databaseClient: reminderClient })
+    repeatedReminders = await countReminders() - remindersSent
   } finally {
     reminderClient.release()
   }
+  // Solo se cuentan las del proyecto QA: la función procesa también revisiones vencidas reales de la base.
   assert.equal(remindersSent, 3, 'No se enviaron recordatorios a los tres dictámenes pendientes después de dos días')
   assert.equal(repeatedReminders, 0, 'Se repitieron recordatorios el mismo día')
   const reminders = await pool.query(

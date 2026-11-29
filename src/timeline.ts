@@ -28,11 +28,12 @@ function defenseState(current: number, statusCode: string | undefined, scheduled
   return { current, tone: Date.parse(scheduledAt) > now ? 'ready' : 'waiting' }
 }
 
-export function projectTimelineState({ phaseCode, statusCode, defenses, now = Date.now() }: { phaseCode: string | null | undefined; statusCode: string | undefined; defenses: DefenseSchedules; now?: number }): State {
+export function projectTimelineState({ phaseCode, statusCode, defenses, tutorInvitationPending = false, now = Date.now() }: { phaseCode: string | null | undefined; statusCode: string | undefined; defenses: DefenseSchedules; tutorInvitationPending?: boolean; now?: number }): State {
   if (statusCode === 'FINALIZADO') return { current: 8, tone: 'default' }
   if (statusCode === 'ANULADO') return { current: -1, tone: 'default' }
   const rejected = statusCode === 'OBSERVADO'
   if (phaseCode === 'REGISTRO' || phaseCode === 'REVISION_PERFIL') {
+    if (phaseCode === 'REGISTRO' && statusCode === 'REGISTRADO' && tutorInvitationPending) return { current: 0, tone: 'waiting' }
     const tone = rejected ? 'rejected' : statusCode === 'EN_REVISION' || statusCode === 'PENDIENTE_APROBACION' ? 'waiting' : 'default'
     return { current: phaseCode === 'REGISTRO' && tone === 'default' ? 0 : 1, tone }
   }

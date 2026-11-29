@@ -27,8 +27,12 @@ const cases = [
   ['DOCUMENTO_PUBLICO', 'APROBADO_INSTITUCIONAL', empty, sched(true, past), 7, 'default'],
   ['CIERRE', 'FINALIZADO', empty, empty, 8, 'default'],
   ['DOCUMENTO_PRIVADO', 'ANULADO', empty, empty, -1, 'default'],
+  ['REGISTRO', 'REGISTRADO', empty, empty, 0, 'waiting', true],
+  ['REGISTRO', 'REGISTRADO', empty, empty, 0, 'default', false],
+  // Rechazado y ya subió la corrección: pendiente de revisión DAAP = amarillo.
+  ['DOCUMENTO_PRIVADO', 'PENDIENTE_APROBACION_DAAP', sched(true, null, 'PENDIENTE'), empty, 3, 'waiting'],
 ]
-cases.forEach(([phaseCode, statusCode, priv, pub, current, tone], i) => {
-  assert.deepEqual(projectTimelineState({ phaseCode, statusCode, defenses: { private: priv, public: pub }, now }), { current, tone }, `caso ${i + 1}`)
+cases.forEach(([phaseCode, statusCode, priv, pub, current, tone, tutorInvitationPending], i) => {
+  assert.deepEqual(projectTimelineState({ phaseCode, statusCode, defenses: { private: priv, public: pub }, tutorInvitationPending, now }), { current, tone }, `caso ${i + 1}`)
 })
-console.log(`Línea de tiempo: ${cases.length}/20 casos`)
+console.log(`Línea de tiempo: ${cases.length}/${cases.length} casos`)

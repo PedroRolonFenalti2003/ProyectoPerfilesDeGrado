@@ -449,6 +449,14 @@ try {
   const rounds9 = await roundsOf(P9.id)
   assert.ok(rounds9.length === 1 && rounds9[0].es_daap && !rounds9[0].cerrada_en && rounds9[0].reviews === 1, 'assign-opens-round-without-pending-state: ronda DAAP abierta')
   assert.equal(await stateOf(P9.id), 'PENDIENTE_APROBACION_DAAP', 'assign-opens-round-without-pending-state: estado')
+  // daap-single-notice: al abrirse la ronda en la misma acción solo llega DAAP_REVISION_ASIGNADA
+  assert.equal((await noticesOf(P9.id, 'DAAP_ASIGNADO')).length, 0, 'daap-single-notice: no debe haber DAAP_ASIGNADO')
+  assert.equal((await noticesOf(P9.id, 'DAAP_REVISION_ASIGNADA')).filter((row) => row.usuario_id === d.userId).length, 1, 'daap-single-notice: un DAAP_REVISION_ASIGNADA')
+  // daap-role-in-use: no se puede quitar el rol DAAP a un docente con asignación DAAP activa
+  const roleInUse = await (await expect(await fetch(`${apiUrl}/api/admin/users/${d.userId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: adminCookie }, body: JSON.stringify({ ...newUser(d.email, ['REVISOR']), password: '' }) }), 409, 'daap-role-in-use')).json()
+  assert.equal(roleInUse.code, 'DAAP_ROLE_IN_USE', 'daap-role-in-use: code')
+  assert.equal(roleInUse.message, 'El docente es DAAP activo de un proyecto; reasigna el DAAP antes de quitarle el rol.', 'daap-role-in-use: texto')
+  assert.ok((await activeRoles(d.userId)).includes('DAAP'), 'daap-role-in-use: el rol DAAP no debe cambiar')
 
   // pending-notice-dedupe: un admin que también es tutor recibe un solo aviso, el de su rol de equipo
   const adminTutor = await teacher('admtutor', ['ADMINISTRADOR', 'TUTOR'])
@@ -458,6 +466,13 @@ try {
   const pending10 = (await noticesOf(P10.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')).filter((row) => row.usuario_id === adminTutor.userId)
   assert.ok(pending10.length === 1 && pending10[0].enlace === '/tutor/proyectos' && !/Falta asignar DAAP/.test(pending10[0].mensaje), 'pending-notice-dedupe: un solo aviso con el enlace del tutor')
   assert.equal((await noticesOf(P10.id, 'DOCUMENTO_PRIVADO_PENDIENTE_DAAP')).filter((row) => row.usuario_id === adminId).length, 1, 'pending-notice-dedupe: el otro admin recibe su aviso')
+
+  // daap-admin-dedupe: un DAAP que también es admin recibe un solo aviso al cargarse el documento
+  const adminDaap = await teacher('admdaap', ['DAAP', 'ADMINISTRADOR'])
+  const P12 = await makeProject('12', { daapTeacher: adminDaap })
+  await expect(await uploadVersion(P12), 201, 'daap-admin-dedupe: carga')
+  const daapAdminNotices = (await pool.query(`SELECT tipo FROM titulacion.notificaciones WHERE proyecto_id = $1 AND usuario_id = $2`, [P12.id, adminDaap.userId])).rows
+  assert.deepEqual(daapAdminNotices.map((row) => row.tipo), ['DAAP_REVISION_ASIGNADA'], 'daap-admin-dedupe: un solo aviso')
 
   // reminders-gated: una ronda del tribunal gateada no genera recordatorios antes de la hora de la defensa
   {
@@ -476,9 +491,17 @@ try {
     }
     await runReminders()
     assert.equal(await remindersOf(), 0, 'reminders-gated: defensa futura no debe generar recordatorios')
+    const formNoticesOf = async () => noticesOf(P11.id, 'FORMULARIO_DEFENSA_HABILITADO')
+    assert.equal((await formNoticesOf()).length, 0, 'form-enabled-notice: defensa futura no debe avisar')
     await setDefenseTime(P11.id, 'PRIVADA', `- interval '3 days'`)
     await runReminders()
     assert.equal(await remindersOf(), 3, 'reminders-gated: defensa de hace 3 días sí genera recordatorios')
+    // form-enabled-notice: una sola vez por revisión pendiente al habilitarse el formulario
+    const formNotices = await formNoticesOf()
+    assert.equal(formNotices.length, 3, 'form-enabled-notice: un aviso por tutor y revisor')
+    assert.ok(formNotices.every((row) => /Ya puedes enviar la evaluación de la defensa \(privada\) de QA-DAAP-11-/.test(row.mensaje)), 'form-enabled-notice: texto')
+    await runReminders()
+    assert.equal((await formNoticesOf()).length, 3, 'form-enabled-notice: no se repite')
   }
 
   console.log('QA DAAP aprobado: alta, bloqueos, inicio de sesión, cambio de rol, docentes nuevos, asignación por proyecto, carga del documento privado, dictamen y programación con formularios del tribunal verificados.')

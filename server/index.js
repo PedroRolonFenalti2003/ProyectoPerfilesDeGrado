@@ -827,6 +827,7 @@ function projectPayload(row) {
     statusCode: row.estado_codigo,
     registeredAt: row.registrado_en,
     needsTutorProposal: Boolean(row.requiere_proponer_tutor),
+    tutorInvitationPending: Boolean(row.tutor_invitacion_pendiente),
     defenses: defenseSchedulesPayload(row),
   }
 }
@@ -1078,6 +1079,37 @@ export async function runPendingReviewReminders({ databaseClient = null } = {}) 
         link: isTutor ? '/tutor/proyectos' : review.assignment_type === 'DAAP' ? '/daap/pendientes' : '/revisor/pendientes',
       })
     }
+    // Aviso único cuando el formulario del tribunal ya se habilitó con la hora de la defensa (spec §6).
+    const enabledForms = await client.query(
+      `SELECT a.tipo AS assignment_type, u.id AS user_id, p.id AS project_id, p.codigo_seguimiento, document.tipo_documento
+       FROM titulacion.revisiones r
+       JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id AND rr.cerrada_en IS NULL AND rr.habilitar_con_defensa AND NOT rr.es_daap
+       JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id AND a.activo AND a.fecha_fin IS NULL
+       JOIN titulacion.docentes d ON d.id = a.docente_id
+       JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
+       JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+       JOIN titulacion.documentos document ON document.id = vd.documento_id
+       JOIN titulacion.proyectos p ON p.id = document.proyecto_id
+       ${defenseFormGateJoin('rr.id')}
+       WHERE r.decision = 'PENDIENTE'
+         AND form_gate.habilitado
+         AND NOT EXISTS (
+           SELECT 1 FROM titulacion.notificaciones notification
+           WHERE notification.usuario_id = u.id AND notification.proyecto_id = p.id
+             AND notification.tipo = 'FORMULARIO_DEFENSA_HABILITADO' AND notification.creada_en >= rr.fecha_solicitud
+         )
+       FOR UPDATE OF r`,
+    )
+    for (const form of enabledForms.rows) {
+      await createNotification(client, {
+        userId: form.user_id,
+        projectId: form.project_id,
+        type: 'FORMULARIO_DEFENSA_HABILITADO',
+        title: 'Formulario de defensa habilitado',
+        message: `Ya puedes enviar la evaluación de la defensa (${form.tipo_documento === 'DOCUMENTO_PRIVADO' ? 'privada' : 'pública'}) de ${form.codigo_seguimiento}.`,
+        link: form.assignment_type === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
+      })
+    }
     await client.query('COMMIT')
     return pendingReviews.rows.length
   } catch (error) {
@@ -1284,11 +1316,11 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
 }
 
 // Un usuario recibe un solo aviso: gana la primera audiencia de la lista; `messages` permite un texto por audiencia.
-async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, messages = {}, links, emailStudent = false }) {
+async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, messages = {}, links, emailStudent = false, excludeUserIds = [] }) {
   const recipients = new Map()
   const add = (rows, audience) => {
     for (const row of rows) {
-      if (!recipients.has(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, message: messages[audience] ?? message, student: audience === 'STUDENT' })
+      if (!recipients.has(row.usuario_id) && !excludeUserIds.includes(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, message: messages[audience] ?? message, student: audience === 'STUDENT' })
     }
   }
   const teachers = (assignmentTypes) => databaseClient.query(
@@ -1407,6 +1439,7 @@ async function scheduleDaapReview(databaseClient, { project, documentId, version
   await notifyProjectParticipants(databaseClient, {
     ...base,
     audiences: ['TUTOR', 'REVIEWERS', 'ADMINS'],
+    excludeUserIds: assignment ? [assignment.usuario_id] : [], // el DAAP ya recibe DAAP_REVISION_ASIGNADA
     message: staffMessage,
     messages: { ADMINS: `${staffMessage}${assignment ? '' : ' Falta asignar DAAP.'}` },
     links: { TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
@@ -1826,7 +1859,7 @@ async function teacherIsTutorOrReviewer(databaseClient, projectId, teacherId) {
   return result.rowCount > 0
 }
 
-async function replaceProjectAssignment(databaseClient, { project, type, staff, assignedByUserId }) {
+async function replaceProjectAssignment(databaseClient, { project, type, staff, assignedByUserId, notifyNewDaap = true }) {
   const current = await databaseClient.query(
     `SELECT id, docente_id, activo, fecha_fin
      FROM titulacion.asignaciones_proyecto
@@ -1904,7 +1937,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
       link: '/tutor/invitaciones',
       queueEmail: true,
     })
-  } else if (type === 'DAAP') {
+  } else if (type === 'DAAP' && (pendingReview.transferred || notifyNewDaap)) {
     await createNotification(databaseClient, {
       userId: staff.usuario_id,
       projectId: project.id,
@@ -1915,7 +1948,7 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
         : `Administración te designó como DAAP del proyecto ${project.codigo_seguimiento}.`,
       link: pendingReview.transferred ? '/daap/pendientes' : '/daap',
     })
-  } else {
+  } else if (type !== 'DAAP') {
     await createNotification(databaseClient, {
       userId: staff.usuario_id,
       projectId: project.id,
@@ -3004,6 +3037,16 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
         return response.status(409).json({ message: 'No puedes desactivar el perfil docente mientras tenga asignaciones activas o invitaciones pendientes.' })
       }
     }
+    if (teacher.rows[0] && !roles.includes('DAAP')) {
+      const activeDaap = await databaseClient.query(
+        `SELECT 1 FROM titulacion.asignaciones_proyecto WHERE docente_id = $1 AND tipo = 'DAAP' AND activo AND fecha_fin IS NULL LIMIT 1`,
+        [teacher.rows[0].id],
+      )
+      if (activeDaap.rows[0]) {
+        await databaseClient.query('ROLLBACK')
+        return response.status(409).json({ code: 'DAAP_ROLE_IN_USE', message: 'El docente es DAAP activo de un proyecto; reasigna el DAAP antes de quitarle el rol.' })
+      }
+    }
     await databaseClient.query(
       `UPDATE titulacion.usuarios
        SET nombres = $2, apellidos = $3, correo = $4, telefono = $5, activo = $6,
@@ -4008,7 +4051,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
         [projectId],
       ),
       pool.query(
-        `SELECT rr.id, rr.numero_ronda, rr.fecha_solicitud, rr.cerrada_en,
+        `SELECT rr.id, rr.numero_ronda, rr.fecha_solicitud, rr.cerrada_en, rr.es_daap,
                 vd.numero_version, d.tipo_documento AS document_type,
                 COALESCE(json_agg(json_build_object(
                   'id', r.id,
@@ -4087,6 +4130,7 @@ app.get('/api/admin/projects/:projectId', requireAdministrator, async (request, 
         documentType: item.document_type,
         requestedAt: item.fecha_solicitud,
         closedAt: item.cerrada_en,
+        isDaap: Boolean(item.es_daap),
         reviews: item.revisiones ?? [],
       })),
       statuses: statuses.rows.map((item) => ({ code: item.codigo, name: item.nombre })),
@@ -4197,7 +4241,7 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
       return response.status(422).json({ message: 'El DAAP debe estar activo y tener el rol DAAP.' })
     }
 
-    const change = await replaceProjectAssignment(databaseClient, { project, type: 'DAAP', staff: daap, assignedByUserId: request.session.usuario_id })
+    const change = await replaceProjectAssignment(databaseClient, { project, type: 'DAAP', staff: daap, assignedByUserId: request.session.usuario_id, notifyNewDaap: false })
     // Si el documento privado esperaba al DAAP sin ronda abierta, la ronda se abre ahora.
     let roundOpened = false
     // También cuando hay versión subida sin ninguna ronda (daapStatus PENDIENTE) aunque el estado no sea PENDIENTE_APROBACION_DAAP.
@@ -4245,6 +4289,17 @@ app.put('/api/admin/projects/:projectId/daap', requireAdministrator, async (requ
         })
         roundOpened = true
       }
+    }
+    // Si la ronda se abre en la misma acción, DAAP_REVISION_ASIGNADA ya avisó al DAAP.
+    if (change.changed && !change.pendingReviewTransferred && !roundOpened) {
+      await createNotification(databaseClient, {
+        userId: daap.usuario_id,
+        projectId: project.id,
+        type: 'DAAP_ASIGNADO',
+        title: 'Designación como DAAP',
+        message: `Administración te designó como DAAP del proyecto ${project.codigo_seguimiento}.`,
+        link: '/daap',
+      })
     }
     await recordAudit(databaseClient, request.session, {
       projectId,
@@ -5258,8 +5313,8 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     await databaseClient.query('BEGIN')
     const selected = await databaseClient.query(
       `SELECT a.id AS assignment_id, p.id AS project_id, p.codigo_seguimiento, p.titulo_tentativo, p.estado_actual_id, p.fase_actual_id,
-              (SELECT rr.id FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS round_id,
-              (SELECT d.tipo_documento FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS document_type
+              (SELECT rr.id FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap AND rr.cerrada_en IS NULL ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS round_id,
+              (SELECT d.tipo_documento FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id JOIN titulacion.documentos d ON d.id = vd.documento_id WHERE d.proyecto_id = p.id AND NOT rr.es_daap AND rr.cerrada_en IS NULL ORDER BY rr.fecha_solicitud DESC LIMIT 1) AS document_type
        FROM titulacion.asignaciones_proyecto a JOIN titulacion.proyectos p ON p.id = a.proyecto_id JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
        WHERE a.proyecto_id = $1 AND a.docente_id = $2 AND a.tipo = 'TUTOR' AND a.activo AND a.fecha_fin IS NULL AND ep.codigo IN ('EN_REVISION', 'PENDIENTE_APROBACION', 'EN_DOCUMENTO_PRIVADO', 'EN_DOCUMENTO_PUBLICO')
        FOR UPDATE OF a, p`, [projectId, request.session.docente_id])
@@ -5270,20 +5325,19 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, async (requ
     const activeBackgroundCriteria = isPublicDefense
       ? [{ code: 'RATIFICACION_DEFENSA_PUBLICA', value: publicRatification }]
       : isPrivateDefense ? privateBackgroundCriteria : profileBackgroundCriteria
-    if (!project?.round_id) { await databaseClient.query('ROLLBACK'); return response.status(409).json({ message: 'Este proyecto aún no está listo para la aprobación final del tutor.' }) }
+    if (!project?.round_id) { await databaseClient.query('ROLLBACK'); return response.status(409).json({ code: 'REVIEW_NOT_OPEN', message: 'No hay una revisión abierta para este tutor.' }) }
     const formGate = await defenseFormAvailability(databaseClient, project.round_id)
     if (!formGate.enabled) { await databaseClient.query('ROLLBACK'); return response.status(409).json(defenseFormNotEnabled(formGate.availableFrom)) }
     const prior = await databaseClient.query(`SELECT id, decision FROM titulacion.revisiones WHERE ronda_revision_id = $1 AND asignacion_proyecto_id = $2 FOR UPDATE`, [project.round_id, project.assignment_id])
     const pendingTutorReviewId = prior.rows[0]?.decision === 'PENDIENTE' ? prior.rows[0].id : null
     if (pendingTutorReviewId) prior.rows.length = 0
     if (prior.rows[0]) { await databaseClient.query('ROLLBACK'); return response.status(409).json({ message: 'Ya registraste tu evaluación final para este proyecto.' }) }
+    if (!pendingTutorReviewId) { await databaseClient.query('ROLLBACK'); return response.status(409).json({ code: 'REVIEW_NOT_OPEN', message: 'No hay una revisión abierta para este tutor.' }) }
     if (!activeFormatCriteria || !activeBackgroundCriteria) { await databaseClient.query('ROLLBACK'); return response.status(422).json({ message: 'Completa todos los criterios requeridos.' }) }
     if (isPublicDefense && !publicDefenseRatifications.includes(publicRatification)) { await databaseClient.query('ROLLBACK'); return response.status(422).json({ message: 'Selecciona la ratificación para la defensa pública.' }) }
     if (isPublicDefense && ((decision === 'APROBADO') !== (publicRatification === 'SI'))) { await databaseClient.query('ROLLBACK'); return response.status(422).json({ message: 'La ratificación Sí aprueba; No o Parcialmente requieren devolver el documento con observaciones.' }) }
     if (!isPublicDefense && decision === 'APROBADO' && (activeFormatCriteria.some((item) => item.value !== 'SI') || activeBackgroundCriteria.some((item) => item.value !== 'BUENO'))) { await databaseClient.query('ROLLBACK'); return response.status(422).json({ message: 'Para aprobar, todos los criterios deben cumplir la guia.' }) }
-    const review = pendingTutorReviewId
-      ? await databaseClient.query(`UPDATE titulacion.revisiones SET decision=$2, comentario_general=$3, criterios_formato=$4::jsonb, criterios_fondo=$5::jsonb, decidida_en=now() WHERE id=$1 RETURNING id`, [pendingTutorReviewId, decision, generalComment || null, JSON.stringify(activeFormatCriteria), JSON.stringify(activeBackgroundCriteria)])
-      : await databaseClient.query(`INSERT INTO titulacion.revisiones (ronda_revision_id, asignacion_proyecto_id, decision, comentario_general, criterios_formato, criterios_fondo, decidida_en) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, now()) RETURNING id`, [project.round_id, project.assignment_id, decision, generalComment || null, JSON.stringify(activeFormatCriteria), JSON.stringify(activeBackgroundCriteria)])
+    const review = await databaseClient.query(`UPDATE titulacion.revisiones SET decision=$2, comentario_general=$3, criterios_formato=$4::jsonb, criterios_fondo=$5::jsonb, decidida_en=now() WHERE id=$1 RETURNING id`, [pendingTutorReviewId, decision, generalComment || null, JSON.stringify(activeFormatCriteria), JSON.stringify(activeBackgroundCriteria)])
     if (decision === 'OBSERVADO') for (const [index, detail] of observations.entries()) await databaseClient.query(`INSERT INTO titulacion.observaciones (revision_id, numero, detalle) VALUES ($1, $2, $3)`, [review.rows[0].id, index + 1, detail])
     const pending = await databaseClient.query(`SELECT count(*)::int AS total FROM titulacion.revisiones WHERE ronda_revision_id=$1 AND decision='PENDIENTE'`, [project.round_id])
     if (pending.rows[0].total > 0) {
@@ -5529,6 +5583,7 @@ const reviewerDashboard = (assignmentTypes) => async (request, response, next) =
       roundNumber: review.numero_ronda,
       requestedAt: review.fecha_solicitud,
       closedAt: review.cerrada_en,
+      assignmentActive: Boolean(review.assignment_active && !review.assignment_finished_at),
       decision: review.decision,
       generalComment: review.comentario_general,
       decidedAt: review.decidida_en,
@@ -6048,7 +6103,12 @@ app.get('/api/student/bootstrap', requireStudent, async (request, response, next
                       AND current_tutor.tipo = 'TUTOR'
                       AND current_tutor.fecha_fin IS NULL
                   )
-                ) AS requiere_proponer_tutor
+                ) AS requiere_proponer_tutor,
+                EXISTS (
+                  SELECT 1 FROM titulacion.asignaciones_proyecto pending_tutor
+                  WHERE pending_tutor.proyecto_id = p.id AND pending_tutor.tipo = 'TUTOR'
+                    AND NOT pending_tutor.activo AND pending_tutor.fecha_fin IS NULL
+                ) AS tutor_invitacion_pendiente
          FROM titulacion.proyecto_estudiantes pe
          JOIN titulacion.proyectos p ON p.id = pe.proyecto_id
          JOIN titulacion.gestiones g ON g.id = p.gestion_id
@@ -6167,7 +6227,12 @@ app.get('/api/student/overview', requireStudent, async (request, response, next)
                     AND current_tutor.tipo = 'TUTOR'
                     AND current_tutor.fecha_fin IS NULL
                 )
-              ) AS requiere_proponer_tutor
+              ) AS requiere_proponer_tutor,
+              EXISTS (
+                SELECT 1 FROM titulacion.asignaciones_proyecto pending_tutor
+                WHERE pending_tutor.proyecto_id = p.id AND pending_tutor.tipo = 'TUTOR'
+                  AND NOT pending_tutor.activo AND pending_tutor.fecha_fin IS NULL
+              ) AS tutor_invitacion_pendiente
        FROM titulacion.proyecto_estudiantes pe
        JOIN titulacion.proyectos p ON p.id = pe.proyecto_id
        JOIN titulacion.gestiones g ON g.id = p.gestion_id
