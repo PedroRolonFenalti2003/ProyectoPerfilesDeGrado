@@ -4435,7 +4435,9 @@ async function buildSecretaryWorkbook(report, rows) {
   const sheet = workbook.addWorksheet('Reporte', { views: [{ state: 'frozen', ySplit: 1 }] })
   sheet.columns = columns.map((header) => ({ header, key: header, width: Math.min(Math.max(header.length + 4, 16), 40) }))
   sheet.getRow(1).font = { bold: true }
-  for (const row of rows) sheet.addRow(row)
+  // Neutraliza fórmulas: un texto que empieza con = + - @ (o tab/CR) se antepone con '.
+  const safe = (value) => (typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? `'${value}` : value)
+  for (const row of rows) sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, safe(value)])))
   return Buffer.from(await workbook.xlsx.writeBuffer())
 }
 

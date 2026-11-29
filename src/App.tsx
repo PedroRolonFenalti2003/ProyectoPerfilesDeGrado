@@ -2732,6 +2732,39 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
     return () => { active = false }
   }, [view, applied])
 
+  const [exporting, setExporting] = useState('')
+  const monthStart = `${calendarMonth}-01`
+  const monthEnd = new Date(Date.UTC(Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)), 0)).toISOString().slice(0, 10)
+  const filtered = view === 'projects' || view === 'students'
+  const exportReports: [string, string, string][] = filtered
+    ? [['proyectos', 'Proyectos', secretaryQuery(applied)], ['proyectos-por-estado', 'Por estado', secretaryQuery(applied)], ['proyectos-por-mes', 'Por mes', secretaryQuery(applied)], ['proyectos-por-anio', 'Por año', secretaryQuery(applied)], ['estudiantes', 'Estudiantes', secretaryQuery(applied)], ['docentes', 'Docentes', ''], ['defensas', 'Defensas', secretaryQuery(applied)]]
+    : view === 'teachers' ? [['docentes', 'Exportar docentes', '']] : [['defensas', 'Exportar defensas del mes', `?defensaDesde=${monthStart}&defensaHasta=${monthEnd}`]]
+
+  // fetch + blob: si el servidor responde 401/422 se muestra su mensaje en vez de descargar un archivo corrupto.
+  async function downloadReport(report: string, query: string) {
+    setExporting(report)
+    setError('')
+    try {
+      const response = await fetch(`/api/secretary/export/${report}${query}`, { credentials: 'same-origin' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { message?: string } | null
+        throw new Error(body?.message ?? 'No fue posible generar el informe.')
+      }
+      const disposition = response.headers.get('content-disposition') ?? ''
+      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `stit-${report}.xlsx`
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'No fue posible generar el informe.')
+    } finally {
+      setExporting('')
+    }
+  }
+
   const go = (next: typeof view) => { setSelectedProjectId(''); setView(next) }
   const heading = view === 'projects' ? 'Proyectos' : view === 'students' ? 'Estudiantes' : view === 'teachers' ? 'Docentes' : 'Calendario de defensas'
   const filterBar = <SecretaryFilterBar draft={draft} isLoading={isLoading} onApply={() => setApplied(draft)} onChange={setDraft} onClear={() => { setDraft(emptySecretaryFilters); setApplied(emptySecretaryFilters) }} statuses={Object.entries(statuses).sort((a, b) => a[1].localeCompare(b[1], 'es'))} teachers={teachers} />
@@ -2761,7 +2794,7 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
           <section className="admin-stats secretary-stats"><div><small>Proyectos registrados</small><strong>{data.summary.projects}</strong></div><div><small>Estudiantes con proyecto</small><strong>{data.summary.students}</strong></div><div><small>Docentes</small><strong>{data.summary.teachers}</strong></div></section>
           {error && <p className="student-message is-visible tutor-message" role="alert">{error}</p>}
           {(view === 'projects' || view === 'students') && filterBar}
-          {(view === 'projects' || view === 'students') && <nav aria-label="Exportar a Excel" className="secretary-exports"><strong>Exportar a Excel (con los filtros aplicados)</strong>{([['proyectos', 'Proyectos'], ['proyectos-por-estado', 'Por estado'], ['proyectos-por-mes', 'Por mes'], ['proyectos-por-anio', 'Por año'], ['estudiantes', 'Estudiantes'], ['docentes', 'Docentes'], ['defensas', 'Defensas']] as const).map(([report, label]) => <a className="secondary-button" download href={`/api/secretary/export/${report}${secretaryQuery(applied)}`} key={report}><Icon name="download" />{label}</a>)}</nav>}
+          <nav aria-label="Exportar a Excel" className="secretary-exports"><strong>{view === 'projects' || view === 'students' ? 'Exportar a Excel (con los filtros aplicados)' : 'Exportar a Excel'}</strong><div>{exportReports.map(([report, label, query]) => <button className="secondary-button" disabled={exporting === report} key={report} onClick={() => void downloadReport(report, query)} type="button"><Icon name="download" />{exporting === report ? 'Generando…' : label}</button>)}</div></nav>
           {view === 'projects' && (isLoading ? <section className="documents-loading">Cargando…</section> : projects.length === 0 ? <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos con estos filtros.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
             <thead><tr><th>Proyecto</th><th>Estado</th><th>Registro</th><th>Revisiones</th><th>Defensas</th><th>Estudiantes</th><th>Tutor</th><th>Revisores</th><th>DAAP</th></tr></thead>
             <tbody>{projects.map((project) => <tr key={project.id}>

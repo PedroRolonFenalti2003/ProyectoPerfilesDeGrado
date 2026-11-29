@@ -86,11 +86,11 @@ try {
   const studentA = await createUser('esta', 'ESTUDIANTE', { student: true, careerId: career, lastName: lastNameA })
   const studentB = await createUser('estb', 'ESTUDIANTE', { student: true, careerId: career, lastName: `AlumnoB${suffix.replace('-', '')}` })
 
-  const makeProject = async (key, student, registeredAt) => {
+  const makeProject = async (key, student, registeredAt, title = 'Proyecto QA Secretaría') => {
     const id = (await pool.query(
       `INSERT INTO titulacion.proyectos (codigo_seguimiento, gestion_id, modalidad_id, fase_actual_id, estado_actual_id, titulo_tentativo, descripcion, objetivo_general, creado_por_usuario_id, registrado_en)
-       VALUES ($1, $2, $3, $4, $5, 'Proyecto QA Secretaría', 'Proyecto temporal para QA de Secretaría.', 'Verificar consultas de Secretaría.', $6, $7) RETURNING id`,
-      [`QA-SEC-${key}-${suffix}`, cat.management_id, cat.modality_id, cat.phase_id, cat.state_id, student.userId, registeredAt],
+       VALUES ($1, $2, $3, $4, $5, $8, 'Proyecto temporal para QA de Secretaría.', 'Verificar consultas de Secretaría.', $6, $7) RETURNING id`,
+      [`QA-SEC-${key}-${suffix}`, cat.management_id, cat.modality_id, cat.phase_id, cat.state_id, student.userId, registeredAt, title],
     )).rows[0].id
     await pool.query(`INSERT INTO titulacion.proyecto_estudiantes (proyecto_id, estudiante_id, es_responsable_principal) VALUES ($1, $2, true)`, [id, student.estudianteId])
     return id
@@ -99,7 +99,7 @@ try {
     `INSERT INTO titulacion.asignaciones_proyecto (proyecto_id, docente_id, tipo, asignado_por_usuario_id, activo, respondida_en) VALUES ($1, $2, $3, $4, true, now())`,
     [projectId, teacher.docenteId, type, admin.userId],
   )
-  const A = await makeProject('A', studentA, '2026-03-15T12:00:00-04:00')
+  const A = await makeProject('A', studentA, '2026-03-15T12:00:00-04:00', '=1+1 Proyecto QA')
   const B = await makeProject('B', studentB, '2025-11-02T12:00:00-04:00')
   await assign(A, tutor, 'TUTOR')
   await assign(B, reviewer, 'REVISOR_1')
@@ -212,6 +212,7 @@ try {
   assert.equal(exported.sheet.getCell('A1').value, 'Código', 'export-projects: A1')
   assert.ok(exported.sheet.getCell('A1').font?.bold && exported.sheet.views[0]?.state === 'frozen', 'export-projects: encabezado en negrita y congelado')
   assert.ok(exported.rows.some((row) => row[0] === codeA) && !exported.rows.some((row) => row[0] === codeB), 'export-projects: filas')
+  assert.equal(exported.rows.find((row) => row[0] === codeA)?.[1], "'=1+1 Proyecto QA", 'export-formula: el título que empieza con = debe ir con apóstrofo')
   // export-grouped
   const grouped = await sheetOf(await expect(await get('/api/secretary/export/proyectos-por-mes', cookie), 200, 'export-grouped'))
   assert.equal(grouped.sheet.getCell('A1').value, 'Mes (AAAA-MM)', 'export-grouped: A1')
