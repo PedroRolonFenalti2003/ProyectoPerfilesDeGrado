@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ExcelJS from 'exceljs'
 import express from 'express'
 import multer from 'multer'
 import pg from 'pg'
@@ -4275,37 +4276,7 @@ function secretaryFilters(query) {
   return { where: clauses.length ? `AND ${clauses.join(' AND ')}` : '', params, studentClause }
 }
 
-app.get('/api/secretary/dashboard', requireSecretary, async (request, response, next) => {
-  try {
-    const session = request.session
-    const [summary, notifications, unread] = await Promise.all([
-      pool.query(
-        `SELECT (SELECT count(*)::int FROM titulacion.proyectos) AS projects,
-                (SELECT count(DISTINCT estudiante_id)::int FROM titulacion.proyecto_estudiantes WHERE activo) AS students,
-                (SELECT count(*)::int FROM titulacion.docentes d JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo WHERE d.activo) AS teachers`,
-      ),
-      pool.query(
-        `SELECT id, proyecto_id, tipo, titulo, mensaje, enlace, leida_en, creada_en
-         FROM titulacion.notificaciones WHERE usuario_id = $1 ORDER BY creada_en DESC LIMIT 15`,
-        [session.usuario_id],
-      ),
-      pool.query(`SELECT count(*)::int AS total FROM titulacion.notificaciones WHERE usuario_id = $1 AND leida_en IS NULL`, [session.usuario_id]),
-    ])
-    return response.json({
-      user: sanitizeUser(session),
-      summary: summary.rows[0],
-      notifications: notifications.rows.map(notificationPayload),
-      unreadCount: unread.rows[0].total,
-    })
-  } catch (error) {
-    return next(error)
-  }
-})
-
-app.get('/api/secretary/projects', requireSecretary, async (request, response, next) => {
-  try {
-    const filters = secretaryFilters(request.query)
-    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+async function secretaryProjects(filters) {
     const result = await pool.query(
       `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, p.registrado_en,
               f.codigo AS fase_codigo, f.nombre AS fase_nombre, ep.codigo AS estado_codigo, ep.nombre AS estado_nombre,
@@ -4360,34 +4331,26 @@ app.get('/api/secretary/projects', requireSecretary, async (request, response, n
        ORDER BY p.registrado_en DESC`,
       filters.params,
     )
-    return response.json({
-      projects: result.rows.map((row) => ({
-        id: row.id,
-        code: row.codigo_seguimiento,
-        title: row.titulo_tentativo,
-        statusCode: row.estado_codigo,
-        status: row.estado_nombre,
-        phaseCode: row.fase_codigo,
-        phase: row.fase_nombre,
-        registeredAt: row.registrado_en,
-        firstReviewAt: row.primera_revision ?? null,
-        lastReviewAt: row.ultima_revision ?? null,
-        defenses: defenseSchedulesPayload(row),
-        students: row.estudiantes,
-        tutor: row.tutor ?? null,
-        reviewers: row.revisores,
-        daap: row.daap ?? null,
-      })),
-    })
-  } catch (error) {
-    return next(error)
-  }
-})
+  return result.rows.map((row) => ({
+    id: row.id,
+    code: row.codigo_seguimiento,
+    title: row.titulo_tentativo,
+    statusCode: row.estado_codigo,
+    status: row.estado_nombre,
+    phaseCode: row.fase_codigo,
+    phase: row.fase_nombre,
+    registeredAt: row.registrado_en,
+    firstReviewAt: row.primera_revision ?? null,
+    lastReviewAt: row.ultima_revision ?? null,
+    defenses: defenseSchedulesPayload(row),
+    students: row.estudiantes,
+    tutor: row.tutor ?? null,
+    reviewers: row.revisores,
+    daap: row.daap ?? null,
+  }))
+}
 
-app.get('/api/secretary/students', requireSecretary, async (request, response, next) => {
-  try {
-    const filters = secretaryFilters(request.query)
-    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+async function secretaryStudents(filters) {
     const result = await pool.query(
       `SELECT e.id AS estudiante_id, trim(concat(su.nombres, ' ', su.apellidos)) AS nombre, su.correo, e.registro_universitario, c.nombre AS carrera,
               p.codigo_seguimiento, p.titulo_tentativo, ep.codigo AS estado_codigo, ep.nombre AS estado_nombre, p.registrado_en
@@ -4401,27 +4364,21 @@ app.get('/api/secretary/students', requireSecretary, async (request, response, n
        ORDER BY su.apellidos, su.nombres, p.registrado_en DESC`,
       filters.params,
     )
-    return response.json({
-      students: result.rows.map((row) => ({
-        studentId: row.estudiante_id,
-        name: row.nombre,
-        email: row.correo,
-        registration: row.registro_universitario,
-        career: row.carrera,
-        projectCode: row.codigo_seguimiento,
-        projectTitle: row.titulo_tentativo,
-        statusCode: row.estado_codigo,
-        status: row.estado_nombre,
-        registeredAt: row.registrado_en,
-      })),
-    })
-  } catch (error) {
-    return next(error)
-  }
-})
+  return result.rows.map((row) => ({
+    studentId: row.estudiante_id,
+    name: row.nombre,
+    email: row.correo,
+    registration: row.registro_universitario,
+    career: row.carrera,
+    projectCode: row.codigo_seguimiento,
+    projectTitle: row.titulo_tentativo,
+    statusCode: row.estado_codigo,
+    status: row.estado_nombre,
+    registeredAt: row.registrado_en,
+  }))
+}
 
-app.get('/api/secretary/teachers', requireSecretary, async (_request, response, next) => {
-  try {
+async function secretaryTeachers() {
     const result = await pool.query(
       `SELECT d.id, trim(concat(u.nombres, ' ', u.apellidos)) AS nombre, u.correo,
               array_agg(DISTINCT r.codigo) AS roles,
@@ -4436,17 +4393,201 @@ app.get('/api/secretary/teachers', requireSecretary, async (_request, response, 
        GROUP BY d.id, u.id
        ORDER BY u.apellidos, u.nombres`,
     )
-    return response.json({
-      teachers: result.rows.map((row) => ({
-        teacherId: row.id,
-        name: row.nombre,
-        email: row.correo,
-        roles: row.roles,
-        tutorProjects: row.tutor_proyectos,
-        reviewerProjects: row.revisor_proyectos,
-        daapProjects: row.daap_proyectos,
-      })),
+  return result.rows.map((row) => ({
+    teacherId: row.id,
+    name: row.nombre,
+    email: row.correo,
+    roles: row.roles,
+    tutorProjects: row.tutor_proyectos,
+    reviewerProjects: row.revisor_proyectos,
+    daapProjects: row.daap_proyectos,
+  }))
+}
+
+const secretaryReports = ['proyectos', 'estudiantes', 'docentes', 'defensas', 'proyectos-por-estado', 'proyectos-por-mes', 'proyectos-por-anio']
+const projectExportColumns = ['Código', 'Título', 'Estado', 'Fase', 'Fecha de registro', 'Primera revisión', 'Última revisión', 'Defensa privada', 'Lugar defensa privada', 'Defensa pública', 'Lugar defensa pública', 'Estudiantes', 'Correos', 'Registro universitario', 'Carrera', 'Tutor', 'Revisores', 'DAAP']
+const secretaryReportColumns = {
+  proyectos: projectExportColumns,
+  'proyectos-por-estado': ['Estado', ...projectExportColumns.filter((name) => name !== 'Estado')],
+  'proyectos-por-mes': ['Mes (AAAA-MM)', ...projectExportColumns],
+  'proyectos-por-anio': ['Año', ...projectExportColumns],
+  estudiantes: ['Nombre', 'Correo', 'Registro universitario', 'Carrera', 'Código de proyecto', 'Proyecto', 'Estado', 'Fecha de registro'],
+  docentes: ['Nombre', 'Correo', 'Roles', 'Proyectos como tutor', 'Proyectos como revisor', 'Proyectos como DAAP'],
+  defensas: ['Fecha y hora', 'Tipo', 'Código', 'Proyecto', 'Estudiantes', 'Lugar', 'Concluida'],
+}
+
+// dd/mm/aaaa HH:MM en hora de La Paz.
+function exportDate(value) {
+  if (!value) return ''
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value)).map((part) => [part.type, part.value]))
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`
+}
+
+// AAAA-MM del registro en hora de La Paz.
+function exportMonth(value) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit' }).format(new Date(value)).slice(0, 7)
+}
+
+// rows: objetos cuyas claves son los encabezados de la hoja.
+async function buildSecretaryWorkbook(report, rows) {
+  const columns = secretaryReportColumns[report]
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet('Reporte', { views: [{ state: 'frozen', ySplit: 1 }] })
+  sheet.columns = columns.map((header) => ({ header, key: header, width: Math.min(Math.max(header.length + 4, 16), 40) }))
+  sheet.getRow(1).font = { bold: true }
+  for (const row of rows) sheet.addRow(row)
+  return Buffer.from(await workbook.xlsx.writeBuffer())
+}
+
+function projectExportRow(project) {
+  const students = project.students
+  return {
+    'Código': project.code,
+    'Título': project.title,
+    Estado: project.status,
+    Fase: project.phase,
+    'Fecha de registro': exportDate(project.registeredAt),
+    'Primera revisión': exportDate(project.firstReviewAt),
+    'Última revisión': exportDate(project.lastReviewAt),
+    'Defensa privada': exportDate(project.defenses.private.scheduledAt),
+    'Lugar defensa privada': project.defenses.private.location ?? '',
+    'Defensa pública': exportDate(project.defenses.public.scheduledAt),
+    'Lugar defensa pública': project.defenses.public.location ?? '',
+    Estudiantes: students.map((item) => item.name).join(', '),
+    Correos: students.map((item) => item.email).join(', '),
+    'Registro universitario': students.map((item) => item.registration ?? '').join(', '),
+    Carrera: [...new Set(students.map((item) => item.career).filter(Boolean))].join(', '),
+    Tutor: project.tutor ?? '',
+    Revisores: project.reviewers.join(', '),
+    DAAP: project.daap ?? '',
+  }
+}
+
+async function secretaryDefenseRows(filters, query) {
+  const params = [...filters.params]
+  const range = []
+  const day = `(d.fecha_hora AT TIME ZONE 'America/La_Paz')::date`
+  if (query.defensaDesde) range.push(`AND ${day} >= $${params.push(query.defensaDesde)}::date`)
+  if (query.defensaHasta) range.push(`AND ${day} <= $${params.push(query.defensaHasta)}::date`)
+  const result = await pool.query(
+    `SELECT d.fecha_hora, d.tipo, d.lugar, p.codigo_seguimiento, p.titulo_tentativo, f.codigo AS fase_codigo, ep.codigo AS estado_codigo,
+            COALESCE(students.nombres, '') AS estudiantes
+     FROM titulacion.defensas_programadas d
+     JOIN titulacion.proyectos p ON p.id = d.proyecto_id
+     JOIN titulacion.fases f ON f.id = p.fase_actual_id
+     JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+     LEFT JOIN LATERAL (
+       SELECT string_agg(trim(concat(u.nombres, ' ', u.apellidos)), ', ' ORDER BY u.apellidos, u.nombres) AS nombres
+       FROM titulacion.proyecto_estudiantes pe
+       JOIN titulacion.estudiantes e ON e.id = pe.estudiante_id
+       JOIN titulacion.usuarios u ON u.id = e.usuario_id
+       WHERE pe.proyecto_id = p.id AND pe.activo
+     ) students ON true
+     WHERE ep.codigo <> 'ANULADO' ${filters.where} ${range.join(' ')}
+     ORDER BY d.fecha_hora`,
+    params,
+  )
+  return result.rows.map((row) => ({
+    'Fecha y hora': exportDate(row.fecha_hora),
+    Tipo: row.tipo === 'PRIVADA' ? 'Privada' : 'Pública',
+    'Código': row.codigo_seguimiento,
+    Proyecto: row.titulo_tentativo,
+    Estudiantes: row.estudiantes,
+    Lugar: row.lugar,
+    Concluida: row.estado_codigo === 'FINALIZADO' || (row.tipo === 'PRIVADA'
+      ? ['DOCUMENTO_PUBLICO', 'CIERRE'].includes(row.fase_codigo)
+      : row.estado_codigo === 'APROBADO_INSTITUCIONAL' || row.fase_codigo === 'CIERRE') ? 'Sí' : 'No',
+  }))
+}
+
+app.get('/api/secretary/export/:report', requireSecretary, async (request, response, next) => {
+  try {
+    const { report } = request.params
+    if (!secretaryReports.includes(report)) return response.status(404).json({ message: 'El informe solicitado no existe.' })
+    const filters = secretaryFilters(request.query)
+    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+    let rows
+    if (report === 'estudiantes') {
+      rows = (await secretaryStudents(filters)).map((item) => ({
+        Nombre: item.name, Correo: item.email, 'Registro universitario': item.registration ?? '', Carrera: item.career ?? '',
+        'Código de proyecto': item.projectCode, Proyecto: item.projectTitle, Estado: item.status, 'Fecha de registro': exportDate(item.registeredAt),
+      }))
+    } else if (report === 'docentes') {
+      rows = (await secretaryTeachers()).map((item) => ({
+        Nombre: item.name, Correo: item.email, Roles: item.roles.map((role) => ({ TUTOR: 'Tutor', REVISOR: 'Revisor', DAAP: 'DAAP' })[role] ?? role).join(', '),
+        'Proyectos como tutor': item.tutorProjects, 'Proyectos como revisor': item.reviewerProjects, 'Proyectos como DAAP': item.daapProjects,
+      }))
+    } else if (report === 'defensas') {
+      rows = await secretaryDefenseRows(filters, request.query)
+    } else {
+      const projects = await secretaryProjects(filters)
+      const group = { 'proyectos-por-estado': ['Estado', (item) => item.status], 'proyectos-por-mes': ['Mes (AAAA-MM)', (item) => exportMonth(item.registeredAt)], 'proyectos-por-anio': ['Año', (item) => Number(exportMonth(item.registeredAt).slice(0, 4))] }[report]
+      rows = projects.map((project) => ({ ...(group ? { [group[0]]: group[1](project) } : {}), ...projectExportRow(project) }))
+      if (group) rows.sort((a, b) => (a[group[0]] > b[group[0]] ? 1 : a[group[0]] < b[group[0]] ? -1 : 0))
+    }
+    const buffer = await buildSecretaryWorkbook(report, rows)
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date())
+    response.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="stit-${report}-${today}.xlsx"`,
+      'Cache-Control': 'no-store',
     })
+    return response.send(buffer)
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/dashboard', requireSecretary, async (request, response, next) => {
+  try {
+    const session = request.session
+    const [summary, notifications, unread] = await Promise.all([
+      pool.query(
+        `SELECT (SELECT count(*)::int FROM titulacion.proyectos) AS projects,
+                (SELECT count(DISTINCT estudiante_id)::int FROM titulacion.proyecto_estudiantes WHERE activo) AS students,
+                (SELECT count(*)::int FROM titulacion.docentes d JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo WHERE d.activo) AS teachers`,
+      ),
+      pool.query(
+        `SELECT id, proyecto_id, tipo, titulo, mensaje, enlace, leida_en, creada_en
+         FROM titulacion.notificaciones WHERE usuario_id = $1 ORDER BY creada_en DESC LIMIT 15`,
+        [session.usuario_id],
+      ),
+      pool.query(`SELECT count(*)::int AS total FROM titulacion.notificaciones WHERE usuario_id = $1 AND leida_en IS NULL`, [session.usuario_id]),
+    ])
+    return response.json({
+      user: sanitizeUser(session),
+      summary: summary.rows[0],
+      notifications: notifications.rows.map(notificationPayload),
+      unreadCount: unread.rows[0].total,
+    })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/projects', requireSecretary, async (request, response, next) => {
+  try {
+    const filters = secretaryFilters(request.query)
+    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+    return response.json({ projects: await secretaryProjects(filters) })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/students', requireSecretary, async (request, response, next) => {
+  try {
+    const filters = secretaryFilters(request.query)
+    if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
+    return response.json({ students: await secretaryStudents(filters) })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.get('/api/secretary/teachers', requireSecretary, async (_request, response, next) => {
+  try {
+    return response.json({ teachers: await secretaryTeachers() })
   } catch (error) {
     return next(error)
   }

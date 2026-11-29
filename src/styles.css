@@ -1107,3 +1107,5 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 .secretary-table th, .secretary-table td { border-bottom: 1px solid #eee8e9; padding: 9px 10px; vertical-align: top; }
 .secretary-table td > span { color: #8e8084; display: block; font-size: 11px; margin-top: 2px; }
 @media (max-width: 720px) { .secretary-stats { grid-template-columns: 1fr; } }
+.secretary-exports { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.secretary-exports strong { color: #685a5e; font-size: 11px; margin-right: 6px; }

@@ -2,6 +2,7 @@ import 'dotenv/config'
 
 import assert from 'node:assert/strict'
 import bcrypt from 'bcryptjs'
+import ExcelJS from 'exceljs'
 import pg from 'pg'
 import { databaseConnectionOptions } from './database-config.mjs'
 
@@ -197,7 +198,36 @@ try {
   await expect(await get('/api/admin/dashboard', cookie), 403, 'admin-route-forbidden secretaria')
   await expect(await get('/api/secretary/projects', adminSession.cookie), 403, 'admin-route-forbidden admin')
 
-  console.log('qa-secretary: OK (11 casos)')
+  // export
+  const sheetOf = async (response) => {
+    assert.equal(response.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'export: content-type')
+    assert.match(response.headers.get('content-disposition') ?? '', /^attachment; filename="stit-[a-z-]+-\d{4}-\d{2}-\d{2}\.xlsx"$/, 'export: content-disposition')
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()))
+    const sheet = workbook.worksheets[0]
+    return { sheet, rows: sheet.getSheetValues().slice(1).map((row) => row.slice(1)) }
+  }
+  // export-projects
+  const exported = await sheetOf(await expect(await get('/api/secretary/export/proyectos?anio=2026', cookie), 200, 'export-projects'))
+  assert.equal(exported.sheet.getCell('A1').value, 'Código', 'export-projects: A1')
+  assert.ok(exported.sheet.getCell('A1').font?.bold && exported.sheet.views[0]?.state === 'frozen', 'export-projects: encabezado en negrita y congelado')
+  assert.ok(exported.rows.some((row) => row[0] === codeA) && !exported.rows.some((row) => row[0] === codeB), 'export-projects: filas')
+  // export-grouped
+  const grouped = await sheetOf(await expect(await get('/api/secretary/export/proyectos-por-mes', cookie), 200, 'export-grouped'))
+  assert.equal(grouped.sheet.getCell('A1').value, 'Mes (AAAA-MM)', 'export-grouped: A1')
+  assert.equal(grouped.rows.find((row) => row[1] === codeA)?.[0], '2026-03', 'export-grouped: mes de A')
+  // export-defenses
+  const defenses = await sheetOf(await expect(await get('/api/secretary/export/defensas?defensaDesde=2026-12-01&defensaHasta=2026-12-31', cookie), 200, 'export-defenses'))
+  assert.ok(defenses.rows.some((row) => row[2] === codeB), 'export-defenses: falta B')
+  for (const report of ['estudiantes', 'docentes', 'proyectos-por-estado', 'proyectos-por-anio']) await sheetOf(await expect(await get(`/api/secretary/export/${report}`, cookie), 200, `export-${report}`))
+  // export-unknown
+  await expect(await get('/api/secretary/export/otra', cookie), 404, 'export-unknown')
+  // export-invalid
+  assert.equal((await (await expect(await get('/api/secretary/export/proyectos?anio=20x6', cookie), 422, 'export-invalid')).json()).code, 'INVALID_FILTER', 'export-invalid: code')
+  // export-forbidden
+  await expect(await get('/api/secretary/export/proyectos', adminSession.cookie), 403, 'export-forbidden')
+
+  console.log('qa-secretary: OK (11 casos + 6 de exportación)')
 } finally {
   await cleanup().catch((error) => console.error('Limpieza QA falló:', error.message))
   await pool.end()
