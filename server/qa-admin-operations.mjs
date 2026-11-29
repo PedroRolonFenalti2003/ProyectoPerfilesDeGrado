@@ -234,13 +234,15 @@ try {
   await pool.query(`UPDATE titulacion.rondas_revision SET fecha_solicitud = now() - interval '49 hours' WHERE id = $1`, [roundPayload.roundId])
   await pool.query(`UPDATE titulacion.asignaciones_proyecto SET fecha_asignacion = now() - interval '49 hours', respondida_en = CASE WHEN tipo = 'TUTOR' THEN now() - interval '49 hours' ELSE respondida_en END WHERE proyecto_id = $1 AND activo`, [projectId])
   const reminderClient = await pool.connect()
+  // El .env es producción: se acota la consulta al proyecto QA para no avisar a revisiones reales.
+  const scopedReminderClient = { query: (sql, params) => reminderClient.query(typeof sql === 'string' ? sql.replace("WHERE r.decision = 'PENDIENTE'", `WHERE r.decision = 'PENDIENTE' AND p.id = '${projectId}'`) : sql, params) }
   const countReminders = async () => (await pool.query(`SELECT count(*)::int AS total FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'RECORDATORIO_REVISION_PENDIENTE'`, [projectId])).rows[0].total
   let remindersSent = 0
   let repeatedReminders = 0
   try {
-    await runPendingReviewReminders({ databaseClient: reminderClient })
+    await runPendingReviewReminders({ databaseClient: scopedReminderClient })
     remindersSent = await countReminders()
-    await runPendingReviewReminders({ databaseClient: reminderClient })
+    await runPendingReviewReminders({ databaseClient: scopedReminderClient })
     repeatedReminders = await countReminders() - remindersSent
   } finally {
     reminderClient.release()

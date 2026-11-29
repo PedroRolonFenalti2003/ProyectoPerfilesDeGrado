@@ -334,6 +334,11 @@ try {
   const closedRound = await (await expect(await sendFormulario2(), 409, 'Ronda de perfil cerrada')).json()
   assert.equal(closedRound.code, 'REVIEW_NOT_OPEN', 'La ronda cerrada no recibió REVIEW_NOT_OPEN')
   assert.deepEqual(await projectState(), beforeReplaced, 'La ronda cerrada cambió el proyecto')
+  // Ronda abierta, tutor activo aceptado pero sin revisión PENDIENTE (reemplazado tras abrirse la ronda): no se inserta una nueva.
+  await pool.query(`INSERT INTO titulacion.rondas_revision (version_documento_id, fase_id, numero_ronda, solicitada_por_usuario_id) SELECT vd.id, p.fase_actual_id, 2, $2 FROM titulacion.versiones_documento vd JOIN titulacion.documentos d ON d.id = vd.documento_id JOIN titulacion.proyectos p ON p.id = d.proyecto_id WHERE d.proyecto_id = $1 LIMIT 1`, [projectId, studentUserId])
+  const openNoReview = await (await expect(await sendFormulario2(), 409, 'Ronda abierta sin revisión pendiente del tutor')).json()
+  assert.equal(openNoReview.code, 'REVIEW_NOT_OPEN', 'La ronda abierta sin revisión no recibió REVIEW_NOT_OPEN')
+  assert.deepEqual(await projectState(), beforeReplaced, 'La ronda abierta sin revisión cambió el proyecto o insertó una revisión')
   console.log(`QA tutor aprobado: invitación, campanita, aceptación, acceso y cola de correo verificados (${registered.project.code}).`)
 } finally {
   if (studentCookie) await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: studentCookie } }).catch(() => undefined)

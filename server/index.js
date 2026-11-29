@@ -3039,7 +3039,8 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     }
     if (teacher.rows[0] && !roles.includes('DAAP')) {
       const activeDaap = await databaseClient.query(
-        `SELECT 1 FROM titulacion.asignaciones_proyecto WHERE docente_id = $1 AND tipo = 'DAAP' AND activo AND fecha_fin IS NULL LIMIT 1`,
+        `SELECT 1 FROM titulacion.asignaciones_proyecto a JOIN titulacion.proyectos p ON p.id = a.proyecto_id JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
+         WHERE a.docente_id = $1 AND a.tipo = 'DAAP' AND a.activo AND a.fecha_fin IS NULL AND ep.codigo NOT IN ('ANULADO', 'FINALIZADO') LIMIT 1`,
         [teacher.rows[0].id],
       )
       if (activeDaap.rows[0]) {

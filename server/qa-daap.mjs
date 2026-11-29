@@ -457,6 +457,12 @@ try {
   assert.equal(roleInUse.code, 'DAAP_ROLE_IN_USE', 'daap-role-in-use: code')
   assert.equal(roleInUse.message, 'El docente es DAAP activo de un proyecto; reasigna el DAAP antes de quitarle el rol.', 'daap-role-in-use: texto')
   assert.ok((await activeRoles(d.userId)).includes('DAAP'), 'daap-role-in-use: el rol DAAP no debe cambiar')
+  // daap-role-closed-project: con el único proyecto anulado, el rol DAAP sí se puede quitar
+  const closedDaap = await teacher('dclosed', ['DAAP', 'REVISOR'])
+  const P13 = await makeProject('13', { daapTeacher: closedDaap })
+  await pool.query(`UPDATE titulacion.proyectos SET estado_actual_id = (SELECT id FROM titulacion.estados_proyecto WHERE codigo = 'ANULADO') WHERE id = $1`, [P13.id])
+  await expect(await fetch(`${apiUrl}/api/admin/users/${closedDaap.userId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: adminCookie }, body: JSON.stringify({ ...newUser(closedDaap.email, ['REVISOR']), password: '' }) }), 200, 'daap-role-closed-project')
+  assert.ok(!(await activeRoles(closedDaap.userId)).includes('DAAP'), 'daap-role-closed-project: el rol DAAP debió quitarse')
 
   // pending-notice-dedupe: un admin que también es tutor recibe un solo aviso, el de su rol de equipo
   const adminTutor = await teacher('admtutor', ['ADMINISTRADOR', 'TUTOR'])

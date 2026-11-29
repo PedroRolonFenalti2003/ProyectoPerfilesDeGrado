@@ -908,7 +908,7 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
     const awaitingScheduling = isPrivateStage && project.defenses.private.daapStatus === 'APROBADO' && !reviewProgress.some((item) => item.type !== 'DAAP')
     // La ronda del tribunal se habilita con la hora de la defensa: antes de ella el formulario está bloqueado.
     defenseGated = Boolean(schedule.scheduledAt) && Date.parse(schedule.scheduledAt as string) > Date.now()
-    status.message = defenseGated ? `Defensa programada para ${formatDate(schedule.scheduledAt as string)}. Tras la defensa, el tutor y los revisores enviarán su evaluación.` : awaitingScheduling ? 'Aprobado por el DAAP; Administración programará la defensa.' : 'Documento entregado. Está en revisión del tutor y los revisores.'
+    status.message = defenseGated ? `Defensa programada para ${formatDate(schedule.scheduledAt as string).replace(/\.$/, '')}. Tras la defensa, el tutor y los revisores enviarán su evaluación.` : !isPrivateStage && !schedule.scheduledAt ? 'Documento subido; Administración programará la defensa pública.' : awaitingScheduling ? 'Aprobado por el DAAP; Administración programará la defensa.' : 'Documento entregado. Está en revisión del tutor y los revisores.'
     if (schedule.scheduledAt && !defenseGated) status.message += ` Defensa ${isPrivateStage ? 'privada' : 'pública'}: ${formatDate(schedule.scheduledAt)}${schedule.location ? ` · ${schedule.location}` : ''}`
   }
   const pending = defenseGated ? [] : reviewProgress.filter((item) => item.decision === 'PENDIENTE').map((item) => item.type === 'TUTOR' ? 'Revisión del tutor' : item.type === 'DAAP' ? 'Aprobación del DAAP' : item.type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2')
