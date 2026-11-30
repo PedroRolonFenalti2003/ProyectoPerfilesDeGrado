@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import contentDisposition from 'content-disposition'
 import ExcelJS from 'exceljs'
 import express from 'express'
 import multer from 'multer'
@@ -1016,10 +1017,16 @@ async function saveLocalDocumentCopy(relativePath, projectId, content) {
   return filePath
 }
 
+// content-disposition 1.x solo emite filename* si recibe un fallback ASCII; sin él los navegadores deforman tildes y ñ.
+function setDownloadName(response, filename) {
+  const fallback = filename.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^ -~]/g, '_')
+  response.set('Content-Disposition', contentDisposition(filename, { fallback }))
+}
+
 async function sendStoredDocument(response, version) {
   if (version.contenido_archivo !== null && version.contenido_archivo !== undefined) {
     response.type(version.mime_type || 'application/octet-stream')
-    response.attachment(path.basename(version.nombre_archivo))
+    setDownloadName(response, path.basename(version.nombre_archivo))
     response.send(version.contenido_archivo)
     return true
   }
@@ -6572,7 +6579,7 @@ app.get('/api/projects/:projectId/review-attachments/:attachmentId/download', re
       return response.status(403).json({ code: 'PROJECT_ACCESS_DENIED', message: 'El adjunto estará disponible cuando se cierre la ronda de revisión.' })
     }
     response.type(attachment.mime_type)
-    response.attachment(attachment.nombre_archivo)
+    setDownloadName(response, attachment.nombre_archivo)
     return response.send(attachment.contenido_archivo)
   } catch (error) {
     return next(error)
