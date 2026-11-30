@@ -1099,8 +1099,7 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 .notification-role-badge.role-secretaria { background: #ece8f7; color: #473a7d; }
 .admin-role-check.role-secretaria { color: #473a7d; }
 .secretary-stats { grid-template-columns: repeat(3, 1fr); }
-.secretary-filter-grid { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
-.secretary-filter-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.secretary-search { max-width: 420px; width: 100%; }
 .secretary-table-wrap { max-width: 100%; min-width: 0; overflow-x: auto; }
 .secretary-table { border-collapse: collapse; font-size: 12px; min-width: 640px; width: 100%; word-break: normal; overflow-wrap: normal; }
 .secretary-table.is-wide { min-width: 1180px; }

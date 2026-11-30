@@ -2635,38 +2635,16 @@ type SecretaryProject = {
 }
 type SecretaryStudent = { studentId: string; name: string; email: string; registration: string | null; career: string | null; projectCode: string; projectTitle: string; statusCode: string; status: string; registeredAt: string }
 type SecretaryTeacher = { teacherId: string; name: string; email: string; roles: ('TUTOR' | 'REVISOR' | 'DAAP')[]; tutorProjects: number; reviewerProjects: number; daapProjects: number }
-const emptySecretaryFilters = { desde: '', hasta: '', dia: '', mes: '', anio: '', estado: '', estudiante: '', tutorId: '', revisorId: '', defensaDesde: '', defensaHasta: '' }
-type SecretaryFilters = typeof emptySecretaryFilters
-
-function secretaryQuery(filters: SecretaryFilters) {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim())
-  const query = params.toString()
-  return query ? `?${query}` : ''
-}
+// Búsqueda en el cliente: sin mayúsculas ni tildes, por subcadena.
+const searchNorm = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('es')
+const searchMatches = (fields: (string | null | undefined)[], query: string) => { const q = searchNorm(query.trim()); return !q || fields.some((field) => searchNorm(field ?? '').includes(q)) }
 
 function daapStatusLabel(status: string | null | undefined) {
   return ({ APROBADO: 'Aprobado', OBSERVADO: 'Rechazado', PENDIENTE: 'Pendiente', NO_APLICA: 'No aplica' } as Record<string, string>)[status ?? ''] ?? '—'
 }
 
-function SecretaryFilterBar({ draft, teachers, statuses, isLoading, onChange, onApply, onClear }: { draft: SecretaryFilters; teachers: SecretaryTeacher[]; statuses: [string, string][]; isLoading: boolean; onChange: (filters: SecretaryFilters) => void; onApply: () => void; onClear: () => void }) {
-  const field = (key: keyof SecretaryFilters, label: string, type: string, extra: Record<string, string | number> = {}) => <label className="form-field"><span>{label}</span><input {...extra} onChange={(event) => onChange({ ...draft, [key]: event.target.value })} type={type} value={draft[key]} /></label>
-  return <form aria-label="Filtros" className="admin-operation-card secretary-filters" onSubmit={(event) => { event.preventDefault(); onApply() }}>
-    <div className="secretary-filter-grid">
-      {field('desde', 'Registro desde', 'date')}
-      {field('hasta', 'Registro hasta', 'date')}
-      {field('dia', 'Día de registro', 'date')}
-      {field('mes', 'Mes de registro', 'month')}
-      {field('anio', 'Año de registro', 'number', { min: 2000, max: 2100, placeholder: 'AAAA' })}
-      <label className="form-field"><span>Estado</span><select onChange={(event) => onChange({ ...draft, estado: event.target.value })} value={draft.estado}><option value="">Todos</option>{statuses.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
-      {field('estudiante', 'Estudiante (nombre o correo)', 'search', { maxLength: 100 })}
-      <label className="form-field"><span>Tutor</span><select onChange={(event) => onChange({ ...draft, tutorId: event.target.value })} value={draft.tutorId}><option value="">Todos</option>{teachers.filter((item) => item.roles.includes('TUTOR')).map((item) => <option key={item.teacherId} value={item.teacherId}>{item.name}</option>)}</select></label>
-      <label className="form-field"><span>Revisor</span><select onChange={(event) => onChange({ ...draft, revisorId: event.target.value })} value={draft.revisorId}><option value="">Todos</option>{teachers.filter((item) => item.roles.includes('REVISOR')).map((item) => <option key={item.teacherId} value={item.teacherId}>{item.name}</option>)}</select></label>
-      {field('defensaDesde', 'Defensa desde', 'date')}
-      {field('defensaHasta', 'Defensa hasta', 'date')}
-    </div>
-    <div className="secretary-filter-actions"><button className="primary-button" disabled={isLoading} type="submit">Aplicar filtros</button><button className="secondary-button" disabled={isLoading} onClick={onClear} type="button">Limpiar</button></div>
-  </form>
+function SecretarySearch({ value, placeholder, onChange }: { value: string; placeholder: string; onChange: (value: string) => void }) {
+  return <label className="form-field secretary-search"><span>Buscar</span><input maxLength={100} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} type="search" value={value} /></label>
 }
 
 function SecretaryProjectDetail({ projectId }: { projectId: string }) {
@@ -2702,12 +2680,10 @@ function SecretaryProjectDetail({ projectId }: { projectId: string }) {
 function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDashboard; onLogout: () => Promise<void>; sessionActions: ReactNode }) {
   const [view, setView] = useState<'projects' | 'students' | 'teachers' | 'calendar'>('projects')
   const [selectedProjectId, setSelectedProjectId] = useState('')
-  const [draft, setDraft] = useState<SecretaryFilters>(emptySecretaryFilters)
-  const [applied, setApplied] = useState<SecretaryFilters>(emptySecretaryFilters)
+  const [search, setSearch] = useState('')
   const [projects, setProjects] = useState<SecretaryProject[]>([])
   const [students, setStudents] = useState<SecretaryStudent[]>([])
   const [teachers, setTeachers] = useState<SecretaryTeacher[]>([])
-  const [statuses, setStatuses] = useState<Record<string, string>>({})
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const [calendarMonth, setCalendarMonth] = useState(() => defenseInputParts(new Date().toISOString()).date.slice(0, 7))
@@ -2722,22 +2698,18 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
     setIsLoading(true)
     setError('')
     const request = view === 'projects'
-      ? api<{ projects: SecretaryProject[] }>(`/api/secretary/projects${secretaryQuery(applied)}`).then((result) => {
-        if (!active) return
-        setProjects(result.projects)
-        setStatuses((current) => ({ ...current, ...Object.fromEntries(result.projects.map((item) => [item.statusCode, item.status])) }))
-      })
-      : api<{ students: SecretaryStudent[] }>(`/api/secretary/students${secretaryQuery(applied)}`).then((result) => { if (active) setStudents(result.students) })
+      ? api<{ projects: SecretaryProject[] }>('/api/secretary/projects').then((result) => { if (active) setProjects(result.projects) })
+      : api<{ students: SecretaryStudent[] }>('/api/secretary/students').then((result) => { if (active) setStudents(result.students) })
     request.catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'No fue posible cargar la información.') }).finally(() => { if (active) setIsLoading(false) })
     return () => { active = false }
-  }, [view, applied])
+  }, [view])
 
   const [exporting, setExporting] = useState('')
   const monthStart = `${calendarMonth}-01`
   const monthEnd = new Date(Date.UTC(Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)), 0)).toISOString().slice(0, 10)
   const filtered = view === 'projects' || view === 'students'
   const exportReports: [string, string, string][] = filtered
-    ? [['proyectos', 'Proyectos', secretaryQuery(applied)], ['proyectos-por-estado', 'Por estado', secretaryQuery(applied)], ['proyectos-por-mes', 'Por mes', secretaryQuery(applied)], ['proyectos-por-anio', 'Por año', secretaryQuery(applied)], ['estudiantes', 'Estudiantes', secretaryQuery(applied)], ['docentes', 'Docentes', ''], ['defensas', 'Defensas', secretaryQuery(applied)]]
+    ? [['proyectos', 'Proyectos', ''], ['proyectos-por-estado', 'Por estado', ''], ['proyectos-por-mes', 'Por mes', ''], ['proyectos-por-anio', 'Por año', ''], ['estudiantes', 'Estudiantes', ''], ['docentes', 'Docentes', ''], ['defensas', 'Defensas', '']]
     : view === 'teachers' ? [['docentes', 'Exportar docentes', '']] : [['defensas', 'Exportar defensas del mes', `?defensaDesde=${monthStart}&defensaHasta=${monthEnd}`]]
 
   // fetch + blob: si el servidor responde 401/422 se muestra su mensaje en vez de descargar un archivo corrupto.
@@ -2765,9 +2737,13 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
     }
   }
 
-  const go = (next: typeof view) => { setSelectedProjectId(''); setView(next) }
+  const go = (next: typeof view) => { setSelectedProjectId(''); setSearch(''); setView(next) }
   const heading = view === 'projects' ? 'Proyectos' : view === 'students' ? 'Estudiantes' : view === 'teachers' ? 'Docentes' : 'Calendario de defensas'
-  const filterBar = <SecretaryFilterBar draft={draft} isLoading={isLoading} onApply={() => setApplied(draft)} onChange={setDraft} onClear={() => { setDraft(emptySecretaryFilters); setApplied(emptySecretaryFilters) }} statuses={Object.entries(statuses).sort((a, b) => a[1].localeCompare(b[1], 'es'))} teachers={teachers} />
+  const visibleProjects = projects.filter((item) => searchMatches([item.code, item.title, item.tutor, item.daap, ...item.reviewers, ...item.students.flatMap((student) => [student.name, student.email])], search))
+  const visibleStudents = students.filter((item) => searchMatches([item.name, item.email, item.registration, item.projectCode, item.projectTitle], search))
+  const visibleTeachers = teachers.filter((item) => searchMatches([item.name, item.email], search))
+  const searchPlaceholder = view === 'projects' ? 'Código o nombre del proyecto, estudiante, tutor…' : view === 'students' ? 'Nombre, correo, código o nombre del proyecto…' : 'Nombre o correo del docente…'
+  const noResults = <section className="tutor-empty"><Icon name="clipboard" /><strong>Ningún resultado para «{search.trim()}».</strong></section>
 
   return <main className="student-page admin-page">
     <PortalSidebar className="admin-sidebar">
@@ -2793,11 +2769,11 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
           <div className="student-title-row admin-title"><div><h1>{heading}</h1><p>Consulta de solo lectura.</p></div></div>
           <section className="admin-stats secretary-stats"><div><small>Proyectos registrados</small><strong>{data.summary.projects}</strong></div><div><small>Estudiantes con proyecto</small><strong>{data.summary.students}</strong></div><div><small>Docentes</small><strong>{data.summary.teachers}</strong></div></section>
           {error && <p className="student-message is-visible tutor-message" role="alert">{error}</p>}
-          {(view === 'projects' || view === 'students') && filterBar}
-          <nav aria-label="Exportar a Excel" className="secretary-exports"><strong>{view === 'projects' || view === 'students' ? 'Exportar a Excel (con los filtros aplicados)' : 'Exportar a Excel'}</strong><div>{exportReports.map(([report, label, query]) => <button className="secondary-button" disabled={exporting === report} key={report} onClick={() => void downloadReport(report, query)} type="button"><Icon name="download" />{exporting === report ? 'Generando…' : label}</button>)}</div></nav>
-          {view === 'projects' && (isLoading ? <section className="documents-loading">Cargando…</section> : projects.length === 0 ? <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos con estos filtros.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table is-wide">
+          {(view === 'projects' || view === 'students' || view === 'teachers') && <SecretarySearch onChange={setSearch} placeholder={searchPlaceholder} value={search} />}
+          <nav aria-label="Exportar a Excel" className="secretary-exports"><strong>Exportar a Excel</strong><div>{exportReports.map(([report, label, query]) => <button className="secondary-button" disabled={exporting === report} key={report} onClick={() => void downloadReport(report, query)} type="button"><Icon name="download" />{exporting === report ? 'Generando…' : label}</button>)}</div></nav>
+          {view === 'projects' && (isLoading ? <section className="documents-loading">Cargando…</section> : projects.length === 0 ? <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos registrados.</strong></section> : visibleProjects.length === 0 ? noResults : <div className="secretary-table-wrap"><table className="secretary-table is-wide">
             <thead><tr><th>Proyecto</th><th>Estado</th><th>Registro</th><th>Revisiones</th><th>Defensas</th><th>Estudiantes</th><th>Tutor</th><th>Revisores</th><th>DAAP</th></tr></thead>
-            <tbody>{projects.map((project) => <tr key={project.id}>
+            <tbody>{visibleProjects.map((project) => <tr key={project.id}>
               <td><button className="text-button" onClick={() => setSelectedProjectId(project.id)} type="button">{project.code}</button><span>{project.title}</span></td>
               <td><span className={`admin-status status-${project.statusCode.toLocaleLowerCase()}`}>{project.status}</span><span>{project.phase}</span></td>
               <td>{formatDate(project.registeredAt)}</td>
@@ -2808,12 +2784,12 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
               <td>{project.reviewers.length > 0 ? project.reviewers.map((name) => <span key={name}>{name}</span>) : '—'}</td>
               <td>{project.daap ?? '—'}</td>
             </tr>)}</tbody></table></div>)}
-          {view === 'students' && (isLoading ? <section className="documents-loading">Cargando…</section> : students.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay estudiantes con estos filtros.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
+          {view === 'students' && (isLoading ? <section className="documents-loading">Cargando…</section> : students.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay estudiantes registrados.</strong></section> : visibleStudents.length === 0 ? noResults : <div className="secretary-table-wrap"><table className="secretary-table">
             <thead><tr><th>Estudiante</th><th>Matrícula</th><th>Carrera</th><th>Proyecto</th><th>Estado</th><th>Registro</th></tr></thead>
-            <tbody>{students.map((student) => <tr key={`${student.studentId}-${student.projectCode}`}><td>{student.name}<span>{student.email}</span></td><td>{student.registration ?? '—'}</td><td>{student.career ?? '—'}</td><td><b className="secretary-code">{student.projectCode}</b><span>{student.projectTitle}</span></td><td><span className={`admin-status status-${student.statusCode.toLocaleLowerCase()}`}>{student.status}</span></td><td>{formatDate(student.registeredAt)}</td></tr>)}</tbody></table></div>)}
-          {view === 'teachers' && (teachers.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay docentes registrados.</strong></section> : <div className="secretary-table-wrap"><table className="secretary-table">
+            <tbody>{visibleStudents.map((student) => <tr key={`${student.studentId}-${student.projectCode}`}><td>{student.name}<span>{student.email}</span></td><td>{student.registration ?? '—'}</td><td>{student.career ?? '—'}</td><td><b className="secretary-code">{student.projectCode}</b><span>{student.projectTitle}</span></td><td><span className={`admin-status status-${student.statusCode.toLocaleLowerCase()}`}>{student.status}</span></td><td>{formatDate(student.registeredAt)}</td></tr>)}</tbody></table></div>)}
+          {view === 'teachers' && (teachers.length === 0 ? <section className="tutor-empty"><Icon name="user" /><strong>No hay docentes registrados.</strong></section> : visibleTeachers.length === 0 ? noResults : <div className="secretary-table-wrap"><table className="secretary-table">
             <thead><tr><th>Docente</th><th>Roles</th><th>Proyectos como tutor</th><th>Proyectos como revisor</th><th>Proyectos como DAAP</th></tr></thead>
-            <tbody>{teachers.map((teacher) => <tr key={teacher.teacherId}><td>{teacher.name}<span>{teacher.email}</span></td><td>{teacher.roles.map((role) => roleLabel(role)).join(', ')}</td><td>{teacher.tutorProjects}</td><td>{teacher.reviewerProjects}</td><td>{teacher.daapProjects}</td></tr>)}</tbody></table></div>)}
+            <tbody>{visibleTeachers.map((teacher) => <tr key={teacher.teacherId}><td>{teacher.name}<span>{teacher.email}</span></td><td>{teacher.roles.map((role) => roleLabel(role)).join(', ')}</td><td>{teacher.tutorProjects}</td><td>{teacher.reviewerProjects}</td><td>{teacher.daapProjects}</td></tr>)}</tbody></table></div>)}
           {view === 'calendar' && <AdminDefenseCalendar endpoint="/api/secretary/defense-calendar" month={calendarMonth} onMonthChange={setCalendarMonth} onOpenProject={setSelectedProjectId} />}
         </>}
       </div>
