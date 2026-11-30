@@ -1108,8 +1108,6 @@ dialog[open]::backdrop { animation: fade-in var(--dur-base) var(--ease-out); }
 .secretary-table th, .secretary-table td { border-bottom: 1px solid #eee8e9; padding: 9px 10px; vertical-align: top; }
 .secretary-table td > span { color: #8e8084; display: block; font-size: 11px; margin-top: 2px; }
 @media (max-width: 720px) { .secretary-stats { grid-template-columns: 1fr; } }
-.secretary-exports { display: grid; gap: 8px; margin: 0 0 16px; }
-.secretary-exports strong { color: #685a5e; font-size: 11px; }
-.secretary-exports > div { display: flex; flex-wrap: wrap; gap: 8px; }
-.secretary-exports .secondary-button { min-height: 36px; white-space: nowrap; }
-.secretary-exports .secondary-button svg { flex: none; height: 16px; width: 16px; }
+.secretary-toolbar { align-items: flex-end; display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 16px; }
+.secretary-toolbar .secondary-button { min-height: 40px; white-space: nowrap; }
+.secretary-toolbar .secondary-button svg { flex: none; height: 16px; width: 16px; }

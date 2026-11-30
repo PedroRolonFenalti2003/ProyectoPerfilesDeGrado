@@ -21,6 +21,8 @@ const allowed = new Set([ // cuenta propia o sin sesión
   'POST /api/auth/reset-password', 'POST /api/auth/confirm-email', 'POST /api/auth/login',
   'POST /api/auth/active-role', 'POST /api/auth/logout', 'POST /api/notifications/:notificationId/read',
   'POST /api/push/subscriptions', 'DELETE /api/push/subscriptions', 'POST /api/push/test',
+  // export de solo lectura: genera un Excel, no escribe en la BD
+  'POST /api/secretary/export/proyectos', 'POST /api/secretary/export/estudiantes', 'POST /api/secretary/export/docentes',
 ])
 
 async function cleanup() {

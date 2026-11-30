@@ -4465,6 +4465,31 @@ function projectExportRow(project) {
   }
 }
 
+function studentExportRow(item) {
+  return {
+    Nombre: item.name, Correo: item.email, 'Registro universitario': item.registration ?? '', Carrera: item.career ?? '',
+    'Código de proyecto': item.projectCode, Proyecto: item.projectTitle, Estado: item.status, 'Fecha de registro': exportDate(item.registeredAt),
+  }
+}
+
+function teacherExportRow(item) {
+  return {
+    Nombre: item.name, Correo: item.email, Roles: item.roles.map((role) => ({ TUTOR: 'Tutor', REVISOR: 'Revisor', DAAP: 'DAAP' })[role] ?? role).join(', '),
+    'Proyectos como tutor': item.tutorProjects, 'Proyectos como revisor': item.reviewerProjects, 'Proyectos como DAAP': item.daapProjects,
+  }
+}
+
+async function sendSecretaryWorkbook(response, report, rows) {
+  const buffer = await buildSecretaryWorkbook(report, rows)
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date())
+  response.set({
+    'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': `attachment; filename="stit-${report}-${today}.xlsx"`,
+    'Cache-Control': 'no-store',
+  })
+  return response.send(buffer)
+}
+
 async function secretaryDefenseRows(filters, query) {
   const params = [...filters.params]
   const range = []
@@ -4510,15 +4535,9 @@ app.get('/api/secretary/export/:report', requireSecretary, async (request, respo
     if (filters.error) return response.status(422).json({ code: 'INVALID_FILTER', message: filters.error })
     let rows
     if (report === 'estudiantes') {
-      rows = (await secretaryStudents(filters)).map((item) => ({
-        Nombre: item.name, Correo: item.email, 'Registro universitario': item.registration ?? '', Carrera: item.career ?? '',
-        'Código de proyecto': item.projectCode, Proyecto: item.projectTitle, Estado: item.status, 'Fecha de registro': exportDate(item.registeredAt),
-      }))
+      rows = (await secretaryStudents(filters)).map(studentExportRow)
     } else if (report === 'docentes') {
-      rows = (await secretaryTeachers()).map((item) => ({
-        Nombre: item.name, Correo: item.email, Roles: item.roles.map((role) => ({ TUTOR: 'Tutor', REVISOR: 'Revisor', DAAP: 'DAAP' })[role] ?? role).join(', '),
-        'Proyectos como tutor': item.tutorProjects, 'Proyectos como revisor': item.reviewerProjects, 'Proyectos como DAAP': item.daapProjects,
-      }))
+      rows = (await secretaryTeachers()).map(teacherExportRow)
     } else if (report === 'defensas') {
       rows = await secretaryDefenseRows(filters, request.query)
     } else {
@@ -4527,18 +4546,35 @@ app.get('/api/secretary/export/:report', requireSecretary, async (request, respo
       rows = projects.map((project) => ({ ...(group ? { [group[0]]: group[1](project) } : {}), ...projectExportRow(project) }))
       if (group) rows.sort((a, b) => (a[group[0]] > b[group[0]] ? 1 : a[group[0]] < b[group[0]] ? -1 : 0))
     }
-    const buffer = await buildSecretaryWorkbook(report, rows)
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz' }).format(new Date())
-    response.set({
-      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="stit-${report}-${today}.xlsx"`,
-      'Cache-Control': 'no-store',
-    })
-    return response.send(buffer)
+    return await sendSecretaryWorkbook(response, report, rows)
   } catch (error) {
     return next(error)
   }
 })
+
+// Export de las filas visibles de la tabla: mismas consultas y columnas que el GET, restringidas y ordenadas según la selección.
+function visibleRowsExport(report, keyOf, loadRows, toExportRow) {
+  return async (request, response, next) => {
+    try {
+      const selection = report === 'estudiantes' ? request.body?.rows : request.body?.ids
+      const validItem = (item) => (report === 'estudiantes'
+        ? isUuid(item?.studentId) && typeof item?.projectCode === 'string' && item.projectCode.length > 0 && item.projectCode.length <= 100
+        : isUuid(item))
+      if (!Array.isArray(selection) || selection.length < 1 || selection.length > 5000 || !selection.every(validItem)) {
+        return response.status(422).json({ code: 'INVALID_FILTER', message: 'Revisa los filtros: selección de filas no válida.' })
+      }
+      const byKey = new Map((await loadRows()).map((item) => [keyOf(item), item]))
+      const rows = selection.map((item) => byKey.get(report === 'estudiantes' ? `${item.studentId}|${item.projectCode}` : item)).filter(Boolean).map(toExportRow)
+      return await sendSecretaryWorkbook(response, report, rows)
+    } catch (error) {
+      return next(error)
+    }
+  }
+}
+
+app.post('/api/secretary/export/proyectos', requireSecretary, visibleRowsExport('proyectos', (item) => item.id, () => secretaryProjects(secretaryFilters({})), projectExportRow))
+app.post('/api/secretary/export/estudiantes', requireSecretary, visibleRowsExport('estudiantes', (item) => `${item.studentId}|${item.projectCode}`, () => secretaryStudents(secretaryFilters({})), studentExportRow))
+app.post('/api/secretary/export/docentes', requireSecretary, visibleRowsExport('docentes', (item) => item.teacherId, secretaryTeachers, teacherExportRow))
 
 app.get('/api/secretary/dashboard', requireSecretary, async (request, response, next) => {
   try {

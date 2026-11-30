@@ -2704,20 +2704,16 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
     return () => { active = false }
   }, [view])
 
-  const [exporting, setExporting] = useState('')
+  const [exporting, setExporting] = useState(false)
   const monthStart = `${calendarMonth}-01`
   const monthEnd = new Date(Date.UTC(Number(calendarMonth.slice(0, 4)), Number(calendarMonth.slice(5, 7)), 0)).toISOString().slice(0, 10)
-  const filtered = view === 'projects' || view === 'students'
-  const exportReports: [string, string, string][] = filtered
-    ? [['proyectos', 'Proyectos', ''], ['proyectos-por-estado', 'Por estado', ''], ['proyectos-por-mes', 'Por mes', ''], ['proyectos-por-anio', 'Por año', ''], ['estudiantes', 'Estudiantes', ''], ['docentes', 'Docentes', ''], ['defensas', 'Defensas', '']]
-    : view === 'teachers' ? [['docentes', 'Exportar docentes', '']] : [['defensas', 'Exportar defensas del mes', `?defensaDesde=${monthStart}&defensaHasta=${monthEnd}`]]
 
   // fetch + blob: si el servidor responde 401/422 se muestra su mensaje en vez de descargar un archivo corrupto.
-  async function downloadReport(report: string, query: string) {
-    setExporting(report)
+  async function downloadReport(report: string, query = '', rows?: unknown) {
+    setExporting(true)
     setError('')
     try {
-      const response = await fetch(`/api/secretary/export/${report}${query}`, { credentials: 'same-origin' })
+      const response = await fetch(`/api/secretary/export/${report}${query}`, rows === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rows) })
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { message?: string } | null
         throw new Error(body?.message ?? 'No fue posible generar el informe.')
@@ -2733,7 +2729,7 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'No fue posible generar el informe.')
     } finally {
-      setExporting('')
+      setExporting(false)
     }
   }
 
@@ -2742,6 +2738,12 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
   const visibleProjects = projects.filter((item) => searchMatches([item.code, item.title, item.tutor, item.daap, ...item.reviewers, ...item.students.flatMap((student) => [student.name, student.email])], search))
   const visibleStudents = students.filter((item) => searchMatches([item.name, item.email, item.registration, item.projectCode, item.projectTitle], search))
   const visibleTeachers = teachers.filter((item) => searchMatches([item.name, item.email], search))
+  const visibleCount = view === 'projects' ? visibleProjects.length : view === 'students' ? visibleStudents.length : visibleTeachers.length
+  // Exporta exactamente las filas que muestra la tabla (después del buscador); el calendario exporta las defensas del mes.
+  const exportVisible = () => view === 'projects' ? downloadReport('proyectos', '', { ids: visibleProjects.map((item) => item.id) })
+    : view === 'students' ? downloadReport('estudiantes', '', { rows: visibleStudents.map((item) => ({ studentId: item.studentId, projectCode: item.projectCode })) })
+    : view === 'teachers' ? downloadReport('docentes', '', { ids: visibleTeachers.map((item) => item.teacherId) })
+    : downloadReport('defensas', `?defensaDesde=${monthStart}&defensaHasta=${monthEnd}`)
   const searchPlaceholder = view === 'projects' ? 'Código o nombre del proyecto, estudiante, tutor…' : view === 'students' ? 'Nombre, correo, código o nombre del proyecto…' : 'Nombre o correo del docente…'
   const noResults = <section className="tutor-empty"><Icon name="clipboard" /><strong>Ningún resultado para «{search.trim()}».</strong></section>
 
@@ -2769,8 +2771,10 @@ function SecretaryPortal({ data, onLogout, sessionActions }: { data: SecretaryDa
           <div className="student-title-row admin-title"><div><h1>{heading}</h1><p>Consulta de solo lectura.</p></div></div>
           <section className="admin-stats secretary-stats"><div><small>Proyectos registrados</small><strong>{data.summary.projects}</strong></div><div><small>Estudiantes con proyecto</small><strong>{data.summary.students}</strong></div><div><small>Docentes</small><strong>{data.summary.teachers}</strong></div></section>
           {error && <p className="student-message is-visible tutor-message" role="alert">{error}</p>}
-          {(view === 'projects' || view === 'students' || view === 'teachers') && <SecretarySearch onChange={setSearch} placeholder={searchPlaceholder} value={search} />}
-          <nav aria-label="Exportar a Excel" className="secretary-exports"><strong>Exportar a Excel</strong><div>{exportReports.map(([report, label, query]) => <button className="secondary-button" disabled={exporting === report} key={report} onClick={() => void downloadReport(report, query)} type="button"><Icon name="download" />{exporting === report ? 'Generando…' : label}</button>)}</div></nav>
+          <div className="secretary-toolbar">
+            {view !== 'calendar' && <SecretarySearch onChange={setSearch} placeholder={searchPlaceholder} value={search} />}
+            <button className="secondary-button" disabled={exporting || (view !== 'calendar' && visibleCount === 0)} onClick={() => void exportVisible()} type="button"><Icon name="download" />{exporting ? 'Generando…' : 'Exportar Excel'}</button>
+          </div>
           {view === 'projects' && (isLoading ? <section className="documents-loading">Cargando…</section> : projects.length === 0 ? <section className="tutor-empty"><Icon name="clipboard" /><strong>No hay proyectos registrados.</strong></section> : visibleProjects.length === 0 ? noResults : <div className="secretary-table-wrap"><table className="secretary-table is-wide">
             <thead><tr><th>Proyecto</th><th>Estado</th><th>Registro</th><th>Revisiones</th><th>Defensas</th><th>Estudiantes</th><th>Tutor</th><th>Revisores</th><th>DAAP</th></tr></thead>
             <tbody>{visibleProjects.map((project) => <tr key={project.id}>

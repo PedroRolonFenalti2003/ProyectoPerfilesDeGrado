@@ -42,6 +42,7 @@ async function login(address) {
 }
 
 const get = (path, cookie) => fetch(`${apiUrl}${path}`, { headers: { Cookie: cookie } })
+const postJson = (path, body, cookie) => fetch(`${apiUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body) })
 const postUser = (body, cookie) => fetch(`${apiUrl}/api/admin/users`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body) })
 
 async function cleanup() {
@@ -228,7 +229,25 @@ try {
   // export-forbidden
   await expect(await get('/api/secretary/export/proyectos', adminSession.cookie), 403, 'export-forbidden')
 
-  console.log('qa-secretary: OK (11 casos + 6 de exportación)')
+  // export-visible: POST con las filas visibles
+  const one = await sheetOf(await expect(await postJson('/api/secretary/export/proyectos', { ids: [A] }, cookie), 200, 'export-visible-projects'))
+  assert.equal(one.rows.length, 2, 'export-visible-projects: encabezado + 1 fila')
+  assert.equal(one.rows[1][0], codeA, 'export-visible-projects: fila A')
+  const both = await sheetOf(await expect(await postJson('/api/secretary/export/proyectos', { ids: [B, A] }, cookie), 200, 'export-visible-order'))
+  assert.deepEqual(both.rows.slice(1).map((row) => row[0]), [codeB, codeA], 'export-visible-order: respeta el orden pedido')
+  const oneStudent = await sheetOf(await expect(await postJson('/api/secretary/export/estudiantes', { rows: [{ studentId: studentA.estudianteId, projectCode: codeA }] }, cookie), 200, 'export-visible-students'))
+  assert.equal(oneStudent.rows.length, 2, 'export-visible-students: encabezado + 1 fila')
+  assert.equal(oneStudent.rows[1][1], studentA.email, 'export-visible-students: fila de A')
+  const oneTeacher = await sheetOf(await expect(await postJson('/api/secretary/export/docentes', { ids: [tutor.docenteId] }, cookie), 200, 'export-visible-teachers'))
+  assert.equal(oneTeacher.rows.length, 2, 'export-visible-teachers: encabezado + 1 fila')
+  assert.equal(oneTeacher.rows[1][1], tutor.email, 'export-visible-teachers: fila del tutor')
+  for (const [path, body] of [['proyectos', { ids: ['no-uuid'] }], ['proyectos', { ids: [] }], ['proyectos', {}], ['estudiantes', { rows: [{ studentId: A }] }], ['docentes', { ids: [1] }]]) {
+    assert.equal((await (await expect(await postJson(`/api/secretary/export/${path}`, body, cookie), 422, `export-visible-invalid ${path}`)).json()).code, 'INVALID_FILTER', `export-visible-invalid ${path}: code`)
+  }
+  await expect(await postJson('/api/secretary/export/proyectos', { ids: [A] }), 401, 'export-visible-unauth')
+  await expect(await postJson('/api/secretary/export/proyectos', { ids: [A] }, adminSession.cookie), 403, 'export-visible-forbidden')
+
+  console.log('qa-secretary: OK (11 casos + 6 de exportación + 6 de exportación visible)')
 } finally {
   await cleanup().catch((error) => console.error('Limpieza QA falló:', error.message))
   await pool.end()
