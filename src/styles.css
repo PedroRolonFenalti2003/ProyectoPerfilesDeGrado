@@ -698,6 +698,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .reviewer-result { background: #f1f8f3; border: 1px solid #d9eadc; border-radius: 8px; color: #3c6d49; font-size: 11px; margin-top: 15px; padding: 10px 12px; }
 .reviewer-result.is-observed { background: #fff5f6; border-color: #f1d9dd; color: #93444b; }
 .reviewer-result p { color: #786a6e; line-height: 1.45; margin: 5px 0 0; }
+.reviewer-result-observations { color: #5f4a4e; line-height: 1.45; margin: 5px 0 0; padding-left: 18px; }
 .review-progress { border: 1px solid #eadfe2; border-radius: 9px; font-size: 11px; margin-top: 13px; padding: 10px 12px; }
 .review-progress.is-approved { background: #f1f8f3; border-color: #d9eadc; color: #27653b; }
 .review-progress.is-observed { background: #fff5f6; border-color: #f1d9dd; color: #93444b; }
