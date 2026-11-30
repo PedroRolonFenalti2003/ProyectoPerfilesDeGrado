@@ -156,6 +156,22 @@ try {
   const notice = (await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'REVISION_DEVUELTA' AND usuario_id = $2`, [A.projectId, A.student.userId])).rows
   assert.equal(notice.length, 1, 'notice-mentions-attachment: un aviso al estudiante')
   assert.match(notice[0].mensaje, /archivo adjunto/, 'notice-mentions-attachment: texto')
+  // approved-notice: ronda aprobada con adjunto avisa al estudiante; sin adjunto no
+  const approveRound = async (project, file) => {
+    await expect(await decide(project, 'REVISOR_1', body({ decision: 'APROBADO' }), file, r1.cookie), 200, 'approved-notice: R1')
+    await expect(await decide(project, 'REVISOR_2', body({ decision: 'APROBADO' }), null, r2.cookie), 200, 'approved-notice: R2')
+    await expect(await json(`/api/tutor/projects/${project.projectId}/formulario2`, body({ decision: 'APROBADO' }), tutor.cookie), 200, 'approved-notice: tutor')
+    return (await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'DOCUMENTO_PRIVADO_HABILITADO' AND usuario_id = $2`, [project.projectId, project.student.userId])).rows
+  }
+  const D = await makeProject('d')
+  const withNotice = await approveRound(D, { name: 'visto-bueno.pdf', content: pdf(1024) })
+  assert.equal(withNotice.length, 1, 'approved-notice: un aviso con adjunto')
+  assert.match(withNotice[0].mensaje, /archivo adjunto/, 'approved-notice: menciona el adjunto')
+  const E = await makeProject('e')
+  const withoutNotice = await approveRound(E, null)
+  assert.equal(withoutNotice.length, 1, 'approved-notice: un aviso sin adjunto')
+  assert.doesNotMatch(withoutNotice[0].mensaje, /archivo adjunto/, 'approved-notice: sin adjunto no lo menciona')
+
   // tutor-multipart: dictamen del tutor con adjunto y observaciones (proyecto C), nombre con tildes y ñ
   const C = await makeProject('c')
   await expect(await multipart(`/api/tutor/projects/${C.projectId}/formulario2`, body({ decision: 'OBSERVADO', observations: ['Ajustar objetivos.'], formatCriteria: matrix(formatCodes, 'NO') }), { name: 'corrección_ñ.pdf', content: pdf(2048) }, tutor.cookie), 200, 'tutor-multipart')
@@ -177,7 +193,7 @@ try {
   // download-wrong-project: el adjunto no pertenece a ese proyecto
   await expect(await fetch(`${apiUrl}/api/projects/${B.projectId}/review-attachments/${attachmentId}/download`, { headers: { Cookie: admin.cookie } }), 404, 'download-wrong-project')
 
-  console.log('QA adjuntos aprobado: adjunto del revisor, límite exacto de 4 MB, PDF falso, JSON sin adjunto, comentario del tutor, aviso y descarga autorizada verificados.')
+  console.log('QA adjuntos aprobado: adjunto del revisor, límite exacto de 4 MB, PDF falso, JSON sin adjunto, comentario del tutor, aviso de devolución y de aprobación con adjunto y descarga autorizada verificados.')
 } finally {
   await cleanup().catch((error) => { console.error(error); process.exitCode = 1 })
   const leftovers = await pool.query(

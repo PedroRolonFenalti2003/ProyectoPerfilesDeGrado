@@ -690,7 +690,7 @@ async function notifyAdministratorsOfPublicDefenseApproval(databaseClient, { pro
   }
 }
 
-async function notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code }) {
+async function notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code, withAttachment = false }) {
   const students = await databaseClient.query(
     `SELECT u.id AS usuario_id, u.correo
      FROM titulacion.proyecto_estudiantes pe
@@ -706,14 +706,14 @@ async function notifyStudentsPublicDefenseApproved(databaseClient, { projectId, 
       projectId,
       type: 'DEFENSA_PUBLICA_APROBADA',
       title: 'Documento aprobado para defensa pública',
-      message: `El documento final ${code} fue ratificado para defensa pública por tutor y revisores.`,
+      message: `El documento final ${code} fue ratificado para defensa pública por tutor y revisores.${withAttachment ? approvalAttachmentNotice : ''}`,
       link: '/student',
       queueEmail: true,
     })
   }
 }
 
-async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code, documentType }) {
+async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code, documentType, withAttachment = false }) {
   const isPrivate = documentType === 'DOCUMENTO_PRIVADO'
   const students = await databaseClient.query(
     `SELECT u.id AS usuario_id, u.correo
@@ -732,8 +732,8 @@ async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId,
       type: isPrivate ? 'DOCUMENTO_PRIVADO_HABILITADO' : 'DOCUMENTO_PUBLICO_HABILITADO',
       title: isPrivate ? 'Sube tu documento para la defensa privada' : 'Sube tu documento final para la defensa pública',
       message: isPrivate
-        ? `El perfil ${code} fue aprobado. ${clean} antes de la defensa privada.`
-        : `El documento de defensa privada de ${code} fue aprobado. ${clean} antes de la defensa pública.`,
+        ? `El perfil ${code} fue aprobado. ${clean} antes de la defensa privada.${withAttachment ? approvalAttachmentNotice : ''}`
+        : `El documento de defensa privada de ${code} fue aprobado. ${clean} antes de la defensa pública.${withAttachment ? approvalAttachmentNotice : ''}`,
       link: '/documentos',
       queueEmail: true,
     })
@@ -861,9 +861,11 @@ async function saveReviewAttachment(databaseClient, { reviewId, file, userId }) 
   )
 }
 
+const approvalAttachmentNotice = ' La revisión incluye un archivo adjunto; descárgalo desde el historial del proyecto.'
+
 async function roundHasAttachment(databaseClient, roundId) {
   return (await databaseClient.query(
-    `SELECT 1 FROM titulacion.adjuntos_revision a JOIN titulacion.revisiones r ON r.id = a.revision_id WHERE r.ronda_revision_id = $1 AND r.decision IN ('OBSERVADO', 'RECHAZADO') LIMIT 1`, [roundId],
+    `SELECT 1 FROM titulacion.adjuntos_revision a JOIN titulacion.revisiones r ON r.id = a.revision_id WHERE r.ronda_revision_id = $1 LIMIT 1`, [roundId],
   )).rowCount > 0
 }
 
@@ -5868,8 +5870,8 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, ...reviewAt
       )
     }
     await recordProjectStatus(databaseClient, { projectId, previousStateId: project.estado_actual_id, nextStateId: catalog.rows[0].state_id, previousPhaseId: project.fase_actual_id, nextPhaseId: catalog.rows[0].phase_id, userId: request.session.usuario_id, reason: hasObservations ? 'Perfil devuelto con observaciones del tutor o de los revisores.' : 'Perfil aprobado sin observaciones por tutor y revisores.' })
+    const withAttachment = await roundHasAttachment(databaseClient, project.round_id)
     if (hasObservations) {
-      const withAttachment = await roundHasAttachment(databaseClient, project.round_id)
       const students = await databaseClient.query(
         `SELECT u.id AS usuario_id, u.correo
          FROM titulacion.proyecto_estudiantes pe
@@ -5891,15 +5893,15 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, ...reviewAt
     }
     if (!hasObservations && !isPrivateDefense && !isPublicDefense) {
       await ensurePrivateDefenseDocument(databaseClient, { projectId, title: project.titulo_tentativo, createdByUserId: request.session.usuario_id })
-      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO' })
+      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO', withAttachment })
     }
     if (!hasObservations && isPrivateDefense) {
       await ensurePublicDefenseDocument(databaseClient, { projectId, title: project.titulo_tentativo, createdByUserId: request.session.usuario_id })
-      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO' })
+      await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId, code: project.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO', withAttachment })
     }
     if (!hasObservations && isPublicDefense) {
       await notifyAdministratorsOfPublicDefenseApproval(databaseClient, { projectId, code: project.codigo_seguimiento, title: project.titulo_tentativo })
-      await notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code: project.codigo_seguimiento })
+      await notifyStudentsPublicDefenseApproved(databaseClient, { projectId, code: project.codigo_seguimiento, withAttachment })
     }
     await databaseClient.query('COMMIT')
     return response.json({ message: hasObservations ? 'Evaluación registrada. La ronda se cerró con observaciones y el documento fue devuelto al estudiante.' : (isPublicDefense ? 'Documento aprobado para defensa pública.' : isPrivateDefense ? 'Documento aprobado para defensa privada; se habilitó el documento final.' : 'Perfil aprobado; se habilitó el documento para defensa privada.') })
@@ -6280,13 +6282,14 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, ...reviewA
             ? `Documento para defensa privada aprobado por tutor y revisores.`
             : `Perfil aprobado por tutor y revisores; se habilitó el documento para defensa privada.`,
       })
+      const withAttachment = await roundHasAttachment(databaseClient, review.round_id)
       if (!hasObservations && !isPrivateDefense && !isPublicDefense) {
         await ensurePrivateDefenseDocument(databaseClient, {
           projectId: review.project_id,
           title: review.titulo_tentativo,
           createdByUserId: request.session.usuario_id,
         })
-        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO' })
+        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PRIVADO', withAttachment })
       }
       if (!hasObservations && isPrivateDefense) {
         await ensurePublicDefenseDocument(databaseClient, {
@@ -6294,14 +6297,13 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, ...reviewA
           title: review.titulo_tentativo,
           createdByUserId: request.session.usuario_id,
         })
-        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO' })
+        await notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, documentType: 'DOCUMENTO_PUBLICO', withAttachment })
       }
       if (!hasObservations && isPublicDefense) {
         await notifyAdministratorsOfPublicDefenseApproval(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, title: review.titulo_tentativo })
-        await notifyStudentsPublicDefenseApproved(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento })
+        await notifyStudentsPublicDefenseApproved(databaseClient, { projectId: review.project_id, code: review.codigo_seguimiento, withAttachment })
       }
       if (hasObservations) {
-        const withAttachment = await roundHasAttachment(databaseClient, review.round_id)
         const students = await databaseClient.query(
           `SELECT u.id AS usuario_id, u.correo
            FROM titulacion.proyecto_estudiantes pe
@@ -6486,6 +6488,7 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, ...reviewAttachmen
         type: 'DAAP_APROBADO',
         title: 'Documento privado aprobado por el DAAP',
         message: `El DAAP aprobó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Ya se puede programar la defensa.`,
+        messages: request.file ? { STUDENT: `El DAAP aprobó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Ya se puede programar la defensa.${approvalAttachmentNotice}` } : undefined,
         links: { STUDENT: '/documentos', TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
       })
     } else {
