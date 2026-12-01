@@ -212,7 +212,7 @@ async function sessionFromRequest(request, response) {
   )
 
   const session = result.rows[0] ?? null
-  if (session) checkEnabledDefenseForms()
+  if (session) await checkEnabledDefenseForms()
   if (session?.persistente && response && new Date(session.expira_en).getTime() - Date.now() < (rememberSessionDays - 1) * 86400000) {
     const duration = rememberSessionDays * 86400000
     const renewed = await pool.query(`UPDATE titulacion.sesiones_usuario SET expira_en = now() + $2 * interval '1 millisecond'
@@ -1161,10 +1161,11 @@ export async function notifyEnabledDefenseForms({ databaseClient = null } = {}) 
 
 // Con el primer request autenticado tras la hora de la defensa; máximo una vez por minuto por instancia.
 let lastDefenseFormCheck = 0
-function checkEnabledDefenseForms() {
+// Se espera (no void): en Vercel el trabajo pendiente tras la respuesta puede congelarse.
+async function checkEnabledDefenseForms() {
   if (Date.now() - lastDefenseFormCheck < 60000) return
   lastDefenseFormCheck = Date.now()
-  void notifyEnabledDefenseForms().catch((error) => console.error('No fue posible avisar los formularios de defensa habilitados:', error))
+  await notifyEnabledDefenseForms().catch((error) => console.error('No fue posible avisar los formularios de defensa habilitados:', error))
 }
 
 export async function runPendingReviewReminders({ databaseClient = null } = {}) {
