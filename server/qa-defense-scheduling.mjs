@@ -442,31 +442,12 @@ try {
   const notificationLinks = await pool.query(`SELECT enlace FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'DEFENSA_PRIVADA_PROGRAMADA' ORDER BY enlace`, [A])
   assert.deepEqual(notificationLinks.rows.map((item) => item.enlace), ['/daap', '/revisor/defensas-privada', '/revisor/defensas-privada', '/student', '/tutor/defensas-privada'], 'Las notificaciones privadas no alcanzaron a todos los participantes')
 
-  // Caso 3: B a T+1h59m choca con A (cualquier proyecto, cualquier lugar).
-  const conflictResponse = await expect(await putSchedule(B, 'PRIVATE', slot(0, 119), 'Otro lugar'), 409, 'Choque de horario con A')
-  body = await conflictResponse.json()
-  assert.equal(body.code, 'DEFENSE_TIME_CONFLICT')
-  assert.equal(body.conflict.projectId, A)
-  assert.equal(body.conflict.code, codeA)
-  assert.equal(body.conflict.title, 'Proyecto QA de defensas')
-  assert.equal(body.conflict.type, 'PRIVADA')
-  assert.equal(body.conflict.scheduledAt, instantOf(slot(0)).toISOString())
-  assert.equal(body.message, `Ya hay una defensa a esa hora: ${codeA} · Proyecto QA de defensas · Defensa privada · ${dmy(slot(0))}. Elige un horario con al menos 2 horas de diferencia.`)
-  assert.match(body.message, /al menos 2 horas/)
-  const stillUnscheduled = await pool.query(`SELECT 1 FROM titulacion.defensas_programadas WHERE proyecto_id = $1`, [B])
-  assert.equal(stillUnscheduled.rowCount, 0, 'El choque no debe guardar la defensa de B')
-  // Caso 4: 2 horas exactas no chocan.
-  await expect(await putSchedule(B, 'PRIVATE', slot(0, 120)), 200, 'B a 2 h exactas de A')
-  // Caso 5: reprogramar con choque solo contra la propia hora anterior. B a T+3h, luego A de T a T+30.
-  await expect(await putSchedule(B, 'PRIVATE', slot(0, 180)), 200, 'B reprogramada a T+3h')
-  await expect(await putSchedule(A, 'PRIVATE', slot(0, 30)), 200, 'A reprogramada a menos de 2 h de su hora anterior')
-
-  // Caso 6: concurrencia al mismo horario libre.
+  // Sin restricción de horas entre defensas: B a 1 min de A, A a 30 min de B, y dos PUT simultáneos al mismo horario se aceptan.
+  await expect(await putSchedule(B, 'PRIVATE', slot(0, 1), 'Otro lugar'), 200, 'B a 1 minuto de A')
+  await expect(await putSchedule(A, 'PRIVATE', slot(0, 30)), 200, 'A reprogramada cerca de B')
   const sameSlot = slot(2)
   const concurrent = await Promise.all([putSchedule(A, 'PRIVATE', sameSlot), putSchedule(B, 'PRIVATE', sameSlot)])
-  assert.deepEqual(concurrent.map((response) => response.status).sort(), [200, 409], 'Dos PUT simultáneos al mismo horario deben dar un 200 y un 409')
-  const loserBody = await (concurrent[0].status === 409 ? concurrent[0] : concurrent[1]).json()
-  assert.equal(loserBody.code, 'DEFENSE_TIME_CONFLICT')
+  assert.deepEqual(concurrent.map((response) => response.status), [200, 200], 'Dos PUT al mismo horario se aceptan')
 
   // Caso 8 (calendario): defensas QA presentes y no concluidas; validaciones del rango.
   const rangeFrom = localParts(baseDay - 86400000).date
@@ -585,8 +566,6 @@ try {
   assert.equal((await pool.query(`SELECT count(*)::int AS total FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1`, [publicDocumentId])).rows[0].total, 0, 'La carga pública no abre ronda')
   assert.equal((await notices('DOCUMENTO_ACTUALIZADO_TUTOR')).length, 0)
   const aPrivate = (await pool.query(`SELECT fecha_hora FROM titulacion.defensas_programadas WHERE proyecto_id = $1 AND tipo = 'PRIVADA'`, [A])).rows[0].fecha_hora
-  const sameProjectConflict = await (await expect(await putSchedule(A, 'PUBLIC', shifted(aPrivate, 60)), 409, 'Choque con la otra defensa del mismo proyecto')).json()
-  assert.deepEqual([sameProjectConflict.code, sameProjectConflict.conflict.projectId, sameProjectConflict.conflict.type], ['DEFENSE_TIME_CONFLICT', A, 'PRIVADA'])
   await expect(await putSchedule(A, 'PUBLIC', slot(1), 'Sala Magna'), 200, 'Programación de defensa pública')
   assert.equal((await pool.query(`SELECT count(*)::int AS total FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1 AND rr.habilitar_con_defensa AND rr.cerrada_en IS NULL`, [publicDocumentId])).rows[0].total, 1, 'La programación pública crea la ronda del tribunal')
   const publicScheduledProject = (await (await expect(await getAs('Admin', '/api/admin/defenses/PUBLIC'), 200, 'Listado de defensas públicas programadas')).json()).projects.find((project) => project.projectId === A)

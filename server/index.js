@@ -5142,37 +5142,6 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
       await databaseClient.query('ROLLBACK')
       return response.status(409).json({ code: 'DAAP_APPROVAL_REQUIRED', message: 'La defensa privada se puede programar cuando el DAAP apruebe el documento.' })
     }
-    const conflictResult = await databaseClient.query(
-      `SELECT p.id, p.codigo_seguimiento, p.titulo_tentativo, d.tipo, d.fecha_hora
-       FROM titulacion.defensas_programadas d
-       JOIN titulacion.proyectos p ON p.id = d.proyecto_id
-       JOIN titulacion.estados_proyecto ep ON ep.id = p.estado_actual_id
-       WHERE ep.codigo <> 'ANULADO'
-         AND NOT (d.proyecto_id = $1 AND d.tipo = $2)
-         AND abs(extract(epoch FROM d.fecha_hora - $3::timestamptz)) < 7200
-       ORDER BY abs(extract(epoch FROM d.fecha_hora - $3::timestamptz))
-       LIMIT 1`,
-      [projectId, defenseType, scheduledAt],
-    )
-    const conflict = conflictResult.rows[0]
-    if (conflict) {
-      await databaseClient.query('ROLLBACK')
-      const parts = Object.fromEntries(new Intl.DateTimeFormat('es-BO', {
-        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/La_Paz',
-      }).formatToParts(conflict.fecha_hora).map((part) => [part.type, part.value]))
-      return response.status(409).json({
-        message: `Ya hay una defensa a esa hora: ${conflict.codigo_seguimiento} · ${conflict.titulo_tentativo} · ${conflict.tipo === 'PRIVADA' ? 'Defensa privada' : 'Defensa pública'} · ${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}. Elige un horario con al menos 2 horas de diferencia.`,
-        code: 'DEFENSE_TIME_CONFLICT',
-        conflict: {
-          projectId: conflict.id,
-          code: conflict.codigo_seguimiento,
-          title: conflict.titulo_tentativo,
-          type: conflict.tipo,
-          scheduledAt: conflict.fecha_hora,
-        },
-      })
-    }
-
     const existing = await databaseClient.query(
       `SELECT id
        FROM titulacion.defensas_programadas

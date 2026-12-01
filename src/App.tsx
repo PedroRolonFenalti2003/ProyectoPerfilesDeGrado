@@ -2047,7 +2047,6 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
   const [isLoading, setIsLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [message, setMessage] = useState('')
-  const [conflictMessage, setConflictMessage] = useState('')
   const [formError, setFormError] = useState('')
   const defenseLabel = kind === 'PRIVATE' ? 'privada' : 'pública'
 
@@ -2079,7 +2078,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
     const previousOverflow = document.body.style.overflow
     const closeWithEscape = (event: KeyboardEvent) => {
       // Con el aviso de choque abierto, Escape solo cierra el aviso y el formulario conserva sus datos.
-      if (event.key === 'Escape' && !isSubmitting && !conflictMessage) setSelectedProjectId('')
+      if (event.key === 'Escape' && !isSubmitting) setSelectedProjectId('')
     }
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', closeWithEscape)
@@ -2087,7 +2086,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', closeWithEscape)
     }
-  }, [selected, isSubmitting, conflictMessage])
+  }, [selected, isSubmitting])
 
   const visibleProjects = projects.filter((project) => filter === 'ALL' || (filter === 'SCHEDULED' ? Boolean(project.scheduledAt) : !project.scheduledAt))
 
@@ -2105,8 +2104,7 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
       await Promise.all([loadDefenses(), onRefresh()])
       setSelectedProjectId('')
     } catch (error) {
-      if (error instanceof ApiError && error.data.code === 'DEFENSE_TIME_CONFLICT') setConflictMessage(error.message)
-      else setFormError(error instanceof Error ? error.message : 'No fue posible guardar la programación de la defensa.')
+      setFormError(error instanceof Error ? error.message : 'No fue posible guardar la programación de la defensa.')
     } finally {
       setIsSubmitting(false)
     }
@@ -2135,11 +2133,6 @@ function AdminDefensesPanel({ kind, onRefresh }: { kind: 'PRIVATE' | 'PUBLIC'; o
         {selected.isClosed ? <p className="admin-empty-copy">El proyecto está cerrado; la programación se conserva solo como consulta.</p> : <div className="tutor-actions"><button className="secondary-button" disabled={isSubmitting} onClick={() => setSelectedProjectId('')} type="button">Cancelar</button><button className="primary-button" disabled={isSubmitting} type="submit">{selected.scheduledAt ? 'Guardar cambios' : `Programar defensa ${defenseLabel}`}</button></div>}
       </form>
     </div>}
-    {conflictMessage && <Modal className="notification-history-dialog" label="Choque de horario" onClose={() => setConflictMessage('')}>
-      <h2>Choque de horario</h2>
-      <p>{conflictMessage}</p>
-      <div className="tutor-actions"><button className="primary-button" onClick={() => setConflictMessage('')} type="button">Entendido</button></div>
-    </Modal>}
   </>
 }
 
