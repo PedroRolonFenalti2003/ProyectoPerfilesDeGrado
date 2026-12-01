@@ -660,12 +660,10 @@ async function notifyAdministratorsOfRegistration(databaseClient, { name, email,
   for (const administrator of administrators.rows) {
     await createNotification(databaseClient, {
       userId: administrator.usuario_id,
-      recipientEmail: administrator.correo,
       type: 'REGISTRO_NUEVO',
       title: retry ? 'Solicitud de registro reenviada' : 'Nueva solicitud de registro',
       message: `${name} (${email}) se registró como ${kind === 'ESTUDIANTE' ? 'estudiante' : 'docente'}${retry ? ' (reintento de una solicitud rechazada)' : ''}.`,
       link: '/admin/solicitudes-registro',
-      queueEmail: true,
     })
   }
 }
@@ -681,13 +679,11 @@ async function notifyAdministratorsOfPublicDefenseApproval(databaseClient, { pro
   for (const administrator of administrators.rows) {
     await createNotification(databaseClient, {
       userId: administrator.usuario_id,
-      recipientEmail: administrator.correo,
       projectId,
       type: 'DEFENSA_PUBLICA_CONCLUIDA',
       title: 'Defensa pública aprobada',
       message: `La defensa pública del proyecto ${code} · ${title} fue aprobada por el tribunal. Ya puedes cerrar el proyecto.`,
       link: '/admin',
-      queueEmail: false,
     })
   }
 }
@@ -704,13 +700,11 @@ async function notifyStudentsPublicDefenseApproved(databaseClient, { projectId, 
   for (const student of students.rows) {
     await createNotification(databaseClient, {
       userId: student.usuario_id,
-      recipientEmail: student.correo,
       projectId,
       type: 'DEFENSA_PUBLICA_APROBADA',
       title: 'Documento aprobado para defensa pública',
       message: `El documento final ${code} fue ratificado para defensa pública por tutor y revisores.${withAttachment ? approvalAttachmentNotice : ''}`,
       link: '/student',
-      queueEmail: true,
     })
   }
 }
@@ -729,7 +723,6 @@ async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId,
   for (const student of students.rows) {
     await createNotification(databaseClient, {
       userId: student.usuario_id,
-      recipientEmail: student.correo,
       projectId,
       type: isPrivate ? 'DOCUMENTO_PRIVADO_HABILITADO' : 'DOCUMENTO_PUBLICO_HABILITADO',
       title: isPrivate ? 'Sube tu documento para la defensa privada' : 'Sube tu documento final para la defensa pública',
@@ -737,7 +730,6 @@ async function notifyStudentsDefenseDocumentEnabled(databaseClient, { projectId,
         ? `El perfil ${code} fue aprobado. ${clean} antes de la defensa privada.${withAttachment ? approvalAttachmentNotice : ''}`
         : `El documento de defensa privada de ${code} fue aprobado. ${clean} antes de la defensa pública.${withAttachment ? approvalAttachmentNotice : ''}`,
       link: '/documentos',
-      queueEmail: true,
     })
   }
 }
@@ -1067,23 +1059,25 @@ function versionPayload(row) {
   }
 }
 
-async function createNotification(databaseClient, { userId, recipientEmail, projectId = null, type, title, message, link = null, queueEmail = false }) {
+// Todo aviso en la app sale también por correo (una fila de cola por aviso); el worker añade el enlace absoluto.
+async function createNotification(databaseClient, { userId, projectId = null, type, title, message, link = null }) {
   const notification = await databaseClient.query(
     `INSERT INTO titulacion.notificaciones (usuario_id, proyecto_id, tipo, titulo, mensaje, enlace)
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id`,
     [userId, projectId, type, title, message, link],
   )
-
-  if (queueEmail && recipientEmail) {
+  const id = notification.rows[0].id
+  // PRUEBA_PUSH solo comprueba el dispositivo; no se envía correo.
+  if (type !== 'PRUEBA_PUSH') {
     await databaseClient.query(
-      `INSERT INTO titulacion.cola_correos_notificacion
-        (notificacion_id, destinatario, tipo, asunto, cuerpo)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [notification.rows[0].id, recipientEmail, type, title, message],
+      `INSERT INTO titulacion.cola_correos_notificacion (notificacion_id, destinatario, tipo, asunto, cuerpo)
+       SELECT $1, u.correo, $3, $4, $5 FROM titulacion.usuarios u
+       WHERE u.id = $2 AND u.activo AND COALESCE(u.correo, '') <> ''`,
+      [id, userId, type, title, message],
     )
   }
-  return notification.rows[0].id
+  return id
 }
 
 function pushSubscriptionInput(value) {
@@ -1390,7 +1384,6 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
   for (const participant of gateByDefense ? [] : participants) {
     await createNotification(databaseClient, {
       userId: participant.usuario_id,
-      recipientEmail: participant.correo,
       projectId: project.id,
       type: 'DEFENSA_PRIVADA_ASIGNADA',
       title: 'Documento de defensa privada subido: revisión disponible',
@@ -1418,11 +1411,11 @@ async function schedulePrivateDefenseReview(databaseClient, { project, documentI
 }
 
 // Un usuario recibe un solo aviso: gana la primera audiencia de la lista; `messages` permite un texto por audiencia.
-async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, messages = {}, links, emailStudent = false, excludeUserIds = [] }) {
+async function notifyProjectParticipants(databaseClient, { projectId, audiences, type, title, message, messages = {}, links, excludeUserIds = [] }) {
   const recipients = new Map()
   const add = (rows, audience) => {
     for (const row of rows) {
-      if (!recipients.has(row.usuario_id) && !excludeUserIds.includes(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, message: messages[audience] ?? message, student: audience === 'STUDENT' })
+      if (!recipients.has(row.usuario_id) && !excludeUserIds.includes(row.usuario_id)) recipients.set(row.usuario_id, { ...row, link: links[audience] ?? null, message: messages[audience] ?? message })
     }
   }
   const teachers = (assignmentTypes) => databaseClient.query(
@@ -1458,13 +1451,11 @@ async function notifyProjectParticipants(databaseClient, { projectId, audiences,
   for (const recipient of recipients.values()) {
     await createNotification(databaseClient, {
       userId: recipient.usuario_id,
-      recipientEmail: recipient.correo,
       projectId,
       type,
       title,
       message: recipient.message,
       link: recipient.link,
-      queueEmail: emailStudent && recipient.student,
     })
   }
 }
@@ -1604,7 +1595,6 @@ async function schedulePublicDefenseReview(databaseClient, { project, documentId
   for (const participant of gateByDefense ? [] : participants) {
     await createNotification(databaseClient, {
       userId: participant.usuario_id,
-      recipientEmail: participant.correo,
       projectId: project.id,
       type: 'DEFENSA_PUBLICA_ASIGNADA',
       title: 'Documento de defensa pública subido: revisión disponible',
@@ -2029,7 +2019,6 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
   if (type === 'TUTOR') {
     await createNotification(databaseClient, {
       userId: staff.usuario_id,
-      recipientEmail: staff.correo,
       projectId: project.id,
       type: 'SOLICITUD_TUTORIA',
       title: 'Nueva invitación de tutoría',
@@ -2037,7 +2026,6 @@ async function replaceProjectAssignment(databaseClient, { project, type, staff, 
         ? `Administración te propone reemplazar la tutoría del proyecto ${project.codigo_seguimiento}. El tutor actual mantiene la evaluación pendiente hasta que respondas.`
         : `Administración te invita a acompañar el proyecto ${project.codigo_seguimiento}. Responde desde el Portal del Tutor.`,
       link: '/tutor/invitaciones',
-      queueEmail: true,
     })
   } else if (type === 'DAAP' && (pendingReview.transferred || notifyNewDaap)) {
     await createNotification(databaseClient, {
@@ -2458,12 +2446,10 @@ app.post('/api/auth/confirm-email', async (request, response, next) => {
       for (const administrator of administrators.rows) {
         await createNotification(databaseClient, {
           userId: administrator.usuario_id,
-          recipientEmail: administrator.correo,
           type: 'DOCENTE_CONFIRMADO_SIN_ROL',
           title: 'Nuevo docente confirmado',
           message: `${teacherName} confirmó su correo institucional y espera la asignación de roles.`,
           link: '/admin/nuevos-docentes',
-          queueEmail: true,
         })
       }
     }
@@ -3238,12 +3224,10 @@ app.patch('/api/admin/users/:userId', requireAdministrator, async (request, resp
     if (active && wasPendingTeacher) {
       await createNotification(databaseClient, {
         userId,
-        recipientEmail: email,
         type: 'ROLES_DOCENTE_ASIGNADOS',
         title: 'Roles docentes asignados',
         message: 'Administración asignó tus roles docentes. Ya puedes iniciar sesión en el sistema.',
         link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : '/admin',
-        queueEmail: true,
       })
     }
     await recordAudit(databaseClient, request.session, {
@@ -3498,12 +3482,10 @@ async function resolveRegistrationRequest(request, response, next, approve) {
     if (approve && requestedRole === 'ESTUDIANTE') {
       await createNotification(databaseClient, {
         userId,
-        recipientEmail: user.correo,
         type: 'REGISTRO_APROBADO',
         title: 'Registro aprobado',
         message: 'Administración aprobó tu registro. Ya puedes iniciar sesión.',
         link: '/student',
-        queueEmail: true,
       })
     }
     await recordAudit(databaseClient, request.session, {
@@ -3592,12 +3574,10 @@ app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, asyn
 
     await createNotification(databaseClient, {
       userId,
-      recipientEmail: teacher.rows[0].correo,
       type: 'ROLES_DOCENTE_ASIGNADOS',
       title: 'Roles docentes asignados',
       message: 'Administración asignó tus roles. Ya puedes iniciar sesión en el sistema.',
       link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : '/admin',
-      queueEmail: true,
     })
     await recordAudit(databaseClient, request.session, {
       action: 'ASIGNAR_ROLES_DOCENTE',
@@ -4943,7 +4923,6 @@ app.put('/api/admin/projects/:projectId/reviewers', requireAdministrator, async 
     if (changedAssignments.length > 0 && !hasOpenRound) {
       await createNotification(databaseClient, {
         userId: tutorAssignment.rows[0].usuario_id,
-        recipientEmail: tutorAssignment.rows[0].correo,
         projectId,
         type: 'REVISORES_ASIGNADOS_TUTOR',
         title: 'Revisores asignados al proyecto',
@@ -5273,7 +5252,6 @@ app.put('/api/admin/projects/:projectId/defense-schedules/:defenseType', require
     for (const recipient of recipients.rows) {
       await createNotification(databaseClient, {
         userId: recipient.usuario_id,
-        recipientEmail: recipient.correo,
         projectId,
         type: defenseType === 'PRIVADA' ? 'DEFENSA_PRIVADA_PROGRAMADA' : 'DEFENSA_PUBLICA_PROGRAMADA',
         title: existing.rows[0] ? 'Defensa actualizada' : 'Defensa programada',
@@ -5380,7 +5358,6 @@ app.post('/api/admin/projects/:projectId/close', requireAdministrator, async (re
     for (const recipient of recipients.rows) {
       await createNotification(databaseClient, {
         userId: recipient.usuario_id,
-        recipientEmail: recipient.correo,
         projectId,
         type: 'PROYECTO_FINALIZADO',
         title: 'Proyecto finalizado',
@@ -5767,7 +5744,6 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
     )
     await createNotification(databaseClient, {
       userId: selected.estudiante_usuario_id,
-      recipientEmail: selected.estudiante_correo,
       projectId: selected.proyecto_id,
       type: accepted ? 'TUTORIA_ACEPTADA' : 'TUTORIA_DECLINADA',
       title: accepted ? 'Tutoría aceptada' : 'Tutoría declinada',
@@ -5801,7 +5777,6 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
       if (priorTutor) {
         await createNotification(databaseClient, {
           userId: priorTutor.usuario_id,
-          recipientEmail: priorTutor.correo,
           projectId: selected.proyecto_id,
           type: 'TUTORIA_REASIGNADA',
           title: 'Tutoría reasignada',
@@ -5821,7 +5796,6 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
       for (const administrator of administrators.rows) {
         await createNotification(databaseClient, {
           userId: administrator.usuario_id,
-          recipientEmail: administrator.correo,
           projectId: selected.proyecto_id,
           type: priorTutor ? 'TUTOR_REASIGNADO_EN_REVISION' : 'TUTOR_CONFIRMADO_PENDIENTE_REVISORES',
           title: priorTutor ? 'Tutor reasignado durante la revisión' : 'Tutor confirmado: asigna los revisores',
@@ -5831,7 +5805,6 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
               : `El nuevo tutor aceptó el proyecto ${selected.codigo_seguimiento}; los dictámenes ya emitidos se conservan.`
             : `El tutor aceptó el proyecto ${selected.codigo_seguimiento}. Ya puedes asignar Revisor 1 y Revisor 2.`,
           link: priorTutor ? '/admin' : '/admin/revisiones-por-iniciar',
-          queueEmail: true,
         })
       }
     }
@@ -5931,13 +5904,11 @@ app.post('/api/tutor/projects/:projectId/formulario2', requireTutor, ...reviewAt
       )
       for (const student of students.rows) await createNotification(databaseClient, {
         userId: student.usuario_id,
-        recipientEmail: student.correo,
         projectId,
         type: 'REVISION_DEVUELTA',
         title: 'Documento devuelto con observaciones',
         message: `El documento ${project.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.${withAttachment ? ' Incluye un archivo adjunto con correcciones.' : ''}`,
         link: '/documentos',
-        queueEmail: true,
       })
     }
     if (!hasObservations && !isPrivateDefense && !isPublicDefense) {
@@ -6364,13 +6335,11 @@ app.post('/api/reviewer/reviews/:reviewId/decision', requireReviewer, ...reviewA
         for (const student of students.rows) {
           await createNotification(databaseClient, {
             userId: student.usuario_id,
-            recipientEmail: student.correo,
             projectId: review.project_id,
             type: 'REVISION_DEVUELTA',
             title: 'Documento devuelto con observaciones',
             message: `El documento ${review.codigo_seguimiento} recibió observaciones. Revísalas y adjunta una nueva versión.${withAttachment ? ' Incluye un archivo adjunto con correcciones.' : ''}`,
             link: '/documentos',
-            queueEmail: true,
           })
         }
       }
@@ -6549,7 +6518,6 @@ app.post('/api/daap/reviews/:reviewId/decision', requireDaap, ...reviewAttachmen
         message: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. El estudiante debe subir una versión corregida.`,
         messages: { STUDENT: `El DAAP rechazó la versión V${review.numero_version} del documento de defensa privada de ${review.codigo_seguimiento}. Revisa las observaciones y sube una versión corregida.${request.file ? ' Incluye un archivo adjunto con correcciones.' : ''}` },
         links: { STUDENT: '/documentos', TUTOR: '/tutor/proyectos', REVIEWERS: '/revisor', ADMINS: '/admin' },
-        emailStudent: true,
       })
     }
     await recordAudit(databaseClient, request.session, {
@@ -7177,13 +7145,11 @@ app.post('/api/student/projects/:projectId/tutor-proposal', requireStudent, asyn
     )
     await createNotification(databaseClient, {
       userId: tutor.usuario_id,
-      recipientEmail: tutor.correo,
       projectId,
       type: 'SOLICITUD_TUTORIA',
       title: 'Nueva invitación de tutoría',
       message: `El estudiante te propone como tutor del proyecto ${selectedProject.codigo_seguimiento}. Responde desde el Portal del Tutor.`,
       link: '/tutor/invitaciones',
-      queueEmail: true,
     })
     const administrators = await databaseClient.query(
       `SELECT DISTINCT u.id AS usuario_id, u.correo
@@ -7195,13 +7161,11 @@ app.post('/api/student/projects/:projectId/tutor-proposal', requireStudent, asyn
     for (const administrator of administrators.rows) {
       await createNotification(databaseClient, {
         userId: administrator.usuario_id,
-        recipientEmail: administrator.correo,
         projectId,
         type: 'TUTOR_PROPUESTO_POR_ESTUDIANTE',
         title: 'Nuevo tutor propuesto por el estudiante',
         message: `El estudiante propuso un nuevo tutor para el proyecto ${selectedProject.codigo_seguimiento}. Espera su respuesta antes de asignar revisores.`,
         link: '/admin/revisiones-por-iniciar',
-        queueEmail: true,
       })
     }
     await recordAudit(databaseClient, request.session, {
@@ -7831,13 +7795,11 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
 
     await createNotification(databaseClient, {
       userId: tutor.rows[0].usuario_id,
-      recipientEmail: tutor.rows[0].correo,
       projectId: createdProject.id,
       type: 'SOLICITUD_TUTORIA',
       title: 'Nueva invitación de tutoría',
       message: `Tienes una invitación para acompañar el proyecto ${createdProject.codigo_seguimiento}. Responde desde el Portal del Tutor.`,
       link: '/tutor/invitaciones',
-      queueEmail: true,
     })
 
     const administrators = await databaseClient.query(
@@ -7849,13 +7811,11 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
     )
     for (const administrator of administrators.rows) await createNotification(databaseClient, {
       userId: administrator.usuario_id,
-      recipientEmail: administrator.correo,
       projectId: createdProject.id,
       type: 'NUEVO_PROYECTO_REGISTRADO',
       title: 'Nuevo proyecto registrado',
       message: `El estudiante registró el proyecto ${createdProject.codigo_seguimiento}. Completa el equipo evaluador y habilita la primera revisión cuando el tutor acepte.`,
       link: '/admin/revisiones-por-iniciar',
-      queueEmail: true,
     })
 
     const extension = path.extname(profileFile.originalname).toLowerCase()

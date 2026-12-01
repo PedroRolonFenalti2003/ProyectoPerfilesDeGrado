@@ -304,6 +304,8 @@ try {
   const reassignNotice = await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'TUTOR_REASIGNADO'`, [projectId])
   assert.equal(reassignNotice.rowCount, 2, 'La asignación inicial y la reasignación de tutor deben avisar al estudiante')
   assert.match(reassignNotice.rows[0].mensaje, /asignó a .+ como tutor de tu proyecto/, 'El aviso TUTOR_REASIGNADO no tiene el texto esperado')
+  const reassignMails = await pool.query(`SELECT count(*)::int AS n FROM titulacion.cola_correos_notificacion q JOIN titulacion.notificaciones n ON n.id = q.notificacion_id WHERE n.proyecto_id = $1 AND n.tipo = 'TUTOR_REASIGNADO'`, [projectId])
+  assert.equal(reassignMails.rows[0].n, 2, 'Todo aviso TUTOR_REASIGNADO debe encolar su correo')
   assert.equal((await replacementTutor.json()).changed, 1, 'No se creó la invitación al tutor de reemplazo')
   const originalTutorBeforeAcceptance = await expect(await fetch(`${apiUrl}/api/tutor/dashboard`, { headers: { Cookie: tutorCookie } }), 200, 'Conservación de la evaluación para el tutor actual')
   assert.ok((await originalTutorBeforeAcceptance.json()).projects.some((item) => item.projectId === projectId && item.canReviewProfile), 'El tutor actual perdió la evaluación antes de que el reemplazo aceptara')

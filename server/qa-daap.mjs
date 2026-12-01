@@ -303,7 +303,10 @@ try {
     const row = rejectedAll.find((item) => item.usuario_id === userId)
     assert.ok(row && /V1/.test(row.mensaje) && row.enlace === link, `reject: aviso DAAP_OBSERVADO a ${label}`)
   }
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM titulacion.cola_correos_notificacion c JOIN titulacion.notificaciones n ON n.id = c.notificacion_id WHERE n.proyecto_id = $1 AND n.tipo = 'DAAP_OBSERVADO'`, [P4.id])).rows[0].n, 1, 'reject: correo en cola')
+  // Todo aviso sale también por correo: una fila de cola por cada destinatario (QA sin correo vacío).
+  const observedMail = (await pool.query(`SELECT count(*)::int AS notices, count(c.id)::int AS mails FROM titulacion.notificaciones n LEFT JOIN titulacion.cola_correos_notificacion c ON c.notificacion_id = n.id WHERE n.proyecto_id = $1 AND n.tipo = 'DAAP_OBSERVADO'`, [P4.id])).rows[0]
+  assert.ok(observedMail.notices >= 1, 'reject: sin avisos')
+  assert.equal(observedMail.mails, observedMail.notices, 'reject: cada aviso debe tener su correo en cola')
   // resubmit
   const observed = (await pool.query(`SELECT o.id FROM titulacion.observaciones o JOIN titulacion.revisiones r ON r.id = o.revision_id WHERE r.id = $1`, [pending.id])).rows[0].id
   await expect(await uploadVersion(P4, [{ id: observed, response: 'Se agregó el marco teórico.' }]), 201, 'resubmit')
