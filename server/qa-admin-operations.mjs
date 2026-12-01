@@ -219,6 +219,9 @@ try {
   assert.ok(roundPayload.roundId, 'No se devolvió la ronda creada')
   const createdRound = await pool.query('SELECT fecha_limite FROM titulacion.rondas_revision WHERE id = $1', [roundPayload.roundId])
   assert.equal(createdRound.rows[0].fecha_limite, null, 'La ronda registró una fecha límite')
+  const profileNotice = await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'PERFIL_EN_REVISION'`, [projectId])
+  assert.equal(profileNotice.rowCount, 1, 'Abrir la ronda no avisó una sola vez al estudiante')
+  assert.match(profileNotice.rows[0].mensaje, /pasó a revisión del tutor y los revisores/, 'El aviso PERFIL_EN_REVISION no tiene el texto esperado')
   const dashboardAfterRound = await expect(await fetch(`${apiUrl}/api/admin/dashboard`, { headers: { Cookie: adminCookie } }), 200, 'Actualización de Revisiones por iniciar tras crear la ronda')
   assert.ok(!(await dashboardAfterRound.json()).pendingReviewStarts.some((item) => item.id === projectId), 'El proyecto continúa en Revisiones por iniciar después de crear la primera ronda')
   const afterRound = await expect(await fetch(`${apiUrl}/api/admin/projects/${projectId}`, { headers: { Cookie: adminCookie } }), 200, 'Seguimiento de ronda administrativa')
@@ -298,6 +301,9 @@ try {
     headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
     body: JSON.stringify({ tutorId: accounts.replacementTutor.teacherId }),
   }), 200, 'Propuesta de reemplazo de tutor durante una ronda')
+  const reassignNotice = await pool.query(`SELECT mensaje FROM titulacion.notificaciones WHERE proyecto_id = $1 AND tipo = 'TUTOR_REASIGNADO'`, [projectId])
+  assert.equal(reassignNotice.rowCount, 2, 'La asignación inicial y la reasignación de tutor deben avisar al estudiante')
+  assert.match(reassignNotice.rows[0].mensaje, /asignó a .+ como tutor de tu proyecto/, 'El aviso TUTOR_REASIGNADO no tiene el texto esperado')
   assert.equal((await replacementTutor.json()).changed, 1, 'No se creó la invitación al tutor de reemplazo')
   const originalTutorBeforeAcceptance = await expect(await fetch(`${apiUrl}/api/tutor/dashboard`, { headers: { Cookie: tutorCookie } }), 200, 'Conservación de la evaluación para el tutor actual')
   assert.ok((await originalTutorBeforeAcceptance.json()).projects.some((item) => item.projectId === projectId && item.canReviewProfile), 'El tutor actual perdió la evaluación antes de que el reemplazo aceptara')

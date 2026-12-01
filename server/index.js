@@ -212,6 +212,7 @@ async function sessionFromRequest(request, response) {
   )
 
   const session = result.rows[0] ?? null
+  if (session) checkEnabledDefenseForms()
   if (session?.persistente && response && new Date(session.expira_en).getTime() - Date.now() < (rememberSessionDays - 1) * 86400000) {
     const duration = rememberSessionDays * 86400000
     const renewed = await pool.query(`UPDATE titulacion.sesiones_usuario SET expira_en = now() + $2 * interval '1 millisecond'
@@ -1107,6 +1108,65 @@ export async function processPendingPushDeliveries({ limit = 40 } = {}) {
   return deliverPendingPush({ pool, limit, send: webpush.sendNotification.bind(webpush) })
 }
 
+// Idempotente: avisa una sola vez por revisión y ronda. Debe correr dentro de una transacción.
+async function emitEnabledDefenseForms(client) {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('titulacion.formulario_defensa_habilitado'))`)
+  // Aviso único cuando el formulario del tribunal ya se habilitó con la hora de la defensa (spec §6).
+  const enabledForms = await client.query(
+    `SELECT a.tipo AS assignment_type, u.id AS user_id, p.id AS project_id, p.codigo_seguimiento, document.tipo_documento
+     FROM titulacion.revisiones r
+     JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id AND rr.cerrada_en IS NULL AND rr.habilitar_con_defensa AND NOT rr.es_daap
+     JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id AND a.activo AND a.fecha_fin IS NULL
+     JOIN titulacion.docentes d ON d.id = a.docente_id
+     JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
+     JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
+     JOIN titulacion.documentos document ON document.id = vd.documento_id
+     JOIN titulacion.proyectos p ON p.id = document.proyecto_id
+     ${defenseFormGateJoin('rr.id')}
+     WHERE r.decision = 'PENDIENTE'
+       AND form_gate.habilitado
+       AND NOT EXISTS (
+         SELECT 1 FROM titulacion.notificaciones notification
+         WHERE notification.usuario_id = u.id AND notification.proyecto_id = p.id
+           AND notification.tipo = 'FORMULARIO_DEFENSA_HABILITADO' AND notification.creada_en >= rr.fecha_solicitud
+       )
+     FOR UPDATE OF r`,
+  )
+  for (const form of enabledForms.rows) {
+    await createNotification(client, {
+      userId: form.user_id,
+      projectId: form.project_id,
+      type: 'FORMULARIO_DEFENSA_HABILITADO',
+      title: 'Formulario de defensa habilitado',
+      message: `Ya puedes enviar la evaluación de la defensa (${form.tipo_documento === 'DOCUMENTO_PRIVADO' ? 'privada' : 'pública'}) de ${form.codigo_seguimiento}.`,
+      link: form.assignment_type === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
+    })
+  }
+}
+
+export async function notifyEnabledDefenseForms({ databaseClient = null } = {}) {
+  if (!databaseClient) await initializeServerless()
+  const client = databaseClient ?? await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await emitEnabledDefenseForms(client)
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    if (!databaseClient) client.release()
+  }
+}
+
+// Con el primer request autenticado tras la hora de la defensa; máximo una vez por minuto por instancia.
+let lastDefenseFormCheck = 0
+function checkEnabledDefenseForms() {
+  if (Date.now() - lastDefenseFormCheck < 60000) return
+  lastDefenseFormCheck = Date.now()
+  void notifyEnabledDefenseForms().catch((error) => console.error('No fue posible avisar los formularios de defensa habilitados:', error))
+}
+
 export async function runPendingReviewReminders({ databaseClient = null } = {}) {
   if (!databaseClient) await initializeServerless()
   const client = databaseClient ?? await pool.connect()
@@ -1150,37 +1210,7 @@ export async function runPendingReviewReminders({ databaseClient = null } = {}) 
         link: isTutor ? '/tutor/proyectos' : review.assignment_type === 'DAAP' ? '/daap/pendientes' : '/revisor/pendientes',
       })
     }
-    // Aviso único cuando el formulario del tribunal ya se habilitó con la hora de la defensa (spec §6).
-    const enabledForms = await client.query(
-      `SELECT a.tipo AS assignment_type, u.id AS user_id, p.id AS project_id, p.codigo_seguimiento, document.tipo_documento
-       FROM titulacion.revisiones r
-       JOIN titulacion.rondas_revision rr ON rr.id = r.ronda_revision_id AND rr.cerrada_en IS NULL AND rr.habilitar_con_defensa AND NOT rr.es_daap
-       JOIN titulacion.asignaciones_proyecto a ON a.id = r.asignacion_proyecto_id AND a.activo AND a.fecha_fin IS NULL
-       JOIN titulacion.docentes d ON d.id = a.docente_id
-       JOIN titulacion.usuarios u ON u.id = d.usuario_id AND u.activo
-       JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id
-       JOIN titulacion.documentos document ON document.id = vd.documento_id
-       JOIN titulacion.proyectos p ON p.id = document.proyecto_id
-       ${defenseFormGateJoin('rr.id')}
-       WHERE r.decision = 'PENDIENTE'
-         AND form_gate.habilitado
-         AND NOT EXISTS (
-           SELECT 1 FROM titulacion.notificaciones notification
-           WHERE notification.usuario_id = u.id AND notification.proyecto_id = p.id
-             AND notification.tipo = 'FORMULARIO_DEFENSA_HABILITADO' AND notification.creada_en >= rr.fecha_solicitud
-         )
-       FOR UPDATE OF r`,
-    )
-    for (const form of enabledForms.rows) {
-      await createNotification(client, {
-        userId: form.user_id,
-        projectId: form.project_id,
-        type: 'FORMULARIO_DEFENSA_HABILITADO',
-        title: 'Formulario de defensa habilitado',
-        message: `Ya puedes enviar la evaluación de la defensa (${form.tipo_documento === 'DOCUMENTO_PRIVADO' ? 'privada' : 'pública'}) de ${form.codigo_seguimiento}.`,
-        link: form.assignment_type === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
-      })
-    }
+    await emitEnabledDefenseForms(client)
     await client.query('COMMIT')
     return pendingReviews.rows.length
   } catch (error) {
@@ -4709,6 +4739,16 @@ app.put('/api/admin/projects/:projectId/assignments', requireAdministrator, asyn
         roundId: change.roundId,
       },
     })
+    if (change.changed) {
+      await notifyProjectParticipants(databaseClient, {
+        projectId,
+        audiences: ['STUDENT'],
+        type: 'TUTOR_REASIGNADO',
+        title: 'Nuevo tutor propuesto para tu proyecto',
+        message: `Administración asignó a ${tutor.name} como tutor de tu proyecto ${project.codigo_seguimiento}.`,
+        links: { STUDENT: '/student' },
+      })
+    }
     await databaseClient.query('COMMIT')
     return response.json({
       message: change.changed
@@ -4910,6 +4950,19 @@ app.put('/api/admin/projects/:projectId/reviewers', requireAdministrator, async 
         link: '/tutor/proyectos',
       })
     }
+    if (changedAssignments.length > 0) {
+      const team = [['Revisor 1', reviewer1, changes[0]], ['Revisor 2', reviewer2, changes[1]]]
+        .filter(([, , item]) => item.changed)
+        .map(([label, staff]) => `${label}: ${staff.name}`)
+      await notifyProjectParticipants(databaseClient, {
+        projectId,
+        audiences: ['STUDENT'],
+        type: 'EQUIPO_REVISOR_ACTUALIZADO',
+        title: 'Equipo de tu proyecto actualizado',
+        message: `Administración actualizó el equipo de tu proyecto ${project.codigo_seguimiento}: ${team.join('; ')}.`,
+        links: { STUDENT: '/student' },
+      })
+    }
     await recordAudit(databaseClient, request.session, {
       projectId,
       action: 'ASIGNAR_REVISORES',
@@ -5048,6 +5101,14 @@ app.post('/api/admin/projects/:projectId/review-rounds', requireAdministrator, a
         link: reviewer.tipo === 'TUTOR' ? '/tutor/proyectos' : '/revisor/pendientes',
       })
     }
+    await notifyProjectParticipants(databaseClient, {
+      projectId,
+      audiences: ['STUDENT'],
+      type: 'PERFIL_EN_REVISION',
+      title: 'Tu perfil está en revisión',
+      message: `El perfil V${profile.rows[0].numero_version} de ${project.codigo_seguimiento} pasó a revisión del tutor y los revisores. Te avisaremos cuando cierren la ronda.`,
+      links: { STUDENT: '/student' },
+    })
     await recordProjectStatus(databaseClient, {
       projectId,
       previousStateId: project.estado_actual_id,
@@ -5714,6 +5775,17 @@ app.post('/api/tutor/invitations/:assignmentId/respond', requireTutor, async (re
         : `El tutor declinó la tutoría de tu proyecto ${selected.codigo_seguimiento}. Motivo: ${reason}. Debes proponer un nuevo docente para continuar.`,
       link: accepted ? '/student' : '/student/proponer-tutor',
     })
+    if (!accepted) {
+      const teacher = await databaseClient.query(`SELECT trim(concat(nombres, ' ', apellidos)) AS name FROM titulacion.usuarios WHERE id = $1`, [request.session.usuario_id])
+      await notifyProjectParticipants(databaseClient, {
+        projectId: selected.proyecto_id,
+        audiences: ['ADMINS'],
+        type: 'TUTORIA_DECLINADA',
+        title: 'Un tutor declinó la tutoría',
+        message: `${teacher.rows[0]?.name ?? 'El tutor'} rechazó la tutoría de ${selected.codigo_seguimiento} · ${selected.titulo_tentativo}. El estudiante debe proponer otro tutor o Administración puede reasignarlo.`,
+        links: { ADMINS: '/admin' },
+      })
+    }
     if (accepted) {
       if (handoff.transferred) {
         await createNotification(databaseClient, {

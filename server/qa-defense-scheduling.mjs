@@ -568,6 +568,20 @@ try {
   const aPrivate = (await pool.query(`SELECT fecha_hora FROM titulacion.defensas_programadas WHERE proyecto_id = $1 AND tipo = 'PRIVADA'`, [A])).rows[0].fecha_hora
   await expect(await putSchedule(A, 'PUBLIC', slot(1), 'Sala Magna'), 200, 'Programación de defensa pública')
   assert.equal((await pool.query(`SELECT count(*)::int AS total FROM titulacion.rondas_revision rr JOIN titulacion.versiones_documento vd ON vd.id = rr.version_documento_id WHERE vd.documento_id = $1 AND rr.habilitar_con_defensa AND rr.cerrada_en IS NULL`, [publicDocumentId])).rows[0].total, 1, 'La programación pública crea la ronda del tribunal')
+  // Aviso a tiempo: un request autenticado tras la hora de la defensa emite el aviso una sola vez (throttle de 60 s por instancia, se reintenta).
+  const enabledBefore = (await notices('FORMULARIO_DEFENSA_HABILITADO')).length
+  await atDefenseTime(A, async () => {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await expect(await getAs('Tutor', '/api/tutor/dashboard'), 200, 'Bootstrap autenticado tras la hora de la defensa')
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      if ((await notices('FORMULARIO_DEFENSA_HABILITADO')).length > enabledBefore) break
+    }
+  })
+  const enabledNotices = await notices('FORMULARIO_DEFENSA_HABILITADO')
+  assert.equal(enabledNotices.length - enabledBefore, 3, 'El primer request tras la defensa no avisó al tutor y a los dos revisores')
+  await expect(await getAs('Tutor', '/api/tutor/dashboard'), 200, 'Segundo bootstrap')
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+  assert.equal((await notices('FORMULARIO_DEFENSA_HABILITADO')).length, enabledNotices.length, 'El aviso de formulario habilitado se duplicó')
   const publicScheduledProject = (await (await expect(await getAs('Admin', '/api/admin/defenses/PUBLIC'), 200, 'Listado de defensas públicas programadas')).json()).projects.find((project) => project.projectId === A)
   assert.equal(publicScheduledProject?.location, 'Sala Magna', 'El listado no conserva el lugar de la defensa pública')
   assert.equal(publicScheduledProject.documentUploaded, true)
