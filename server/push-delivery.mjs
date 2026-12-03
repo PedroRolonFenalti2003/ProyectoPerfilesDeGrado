@@ -46,7 +46,7 @@ export async function deliverPendingPush({ pool, send, limit = 40 }) {
                 title: excerpt(delivery.titulo, 100),
                 body: excerpt(delivery.mensaje, 240),
               }),
-              { TTL: ttl, urgency: 'normal', timeout: 10000, topic: crypto.createHash('sha256').update(delivery.notificacion_id).digest('base64url').slice(0, 32) })
+              { TTL: ttl, urgency: 'high', timeout: 10000, topic: crypto.createHash('sha256').update(delivery.notificacion_id).digest('base64url').slice(0, 32) })
             await client.query(`UPDATE titulacion.entregas_notificaciones_push SET estado = 'ENVIADO', enviado_en = now(), actualizada_en = now(), ultimo_error = NULL WHERE id = $1`, [job.id])
             await client.query(`UPDATE titulacion.suscripciones_push SET ultimo_envio_exitoso_en = now(), ultimo_error = NULL WHERE id = $1`, [subscription.id])
             delivered += 1
