@@ -604,6 +604,7 @@ async function ensureRegistrationSchema() {
   await pool.query(await readFile(new URL('../database/20261128_adjuntos_revision.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261128_secretaria.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../database/20261027_retirar_rol_director_carrera.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../database/20261203_notificaciones_vistas.sql', import.meta.url), 'utf8'))
 }
 
 async function issueEmailConfirmation(databaseClient, userId) {
@@ -2661,7 +2662,7 @@ app.get('/api/notifications', requireSession, async (request, response, next) =>
   try {
     const before = text(request.query.before) || null
     if (before && !isUuid(before)) return response.status(400).json({ message: 'La página de notificaciones no es válida.' })
-    const [notifications, unread] = await Promise.all([
+    const [notifications, unread, fresh] = await Promise.all([
       pool.query(
         `SELECT id, proyecto_id, tipo, titulo, mensaje, enlace, leida_en, creada_en
          FROM titulacion.notificaciones
@@ -2677,14 +2678,41 @@ app.get('/api/notifications', requireSession, async (request, response, next) =>
          WHERE usuario_id = $1 AND leida_en IS NULL`,
         [request.session.usuario_id],
       ),
+      pool.query(
+        `SELECT count(*)::int AS total, now() AS as_of
+         FROM titulacion.notificaciones n
+         WHERE n.usuario_id = $1 AND n.leida_en IS NULL
+           AND date_trunc('milliseconds', n.creada_en) > COALESCE((SELECT notificaciones_vistas_en FROM titulacion.usuarios WHERE id = $1), '-infinity')`,
+        [request.session.usuario_id],
+      ),
     ])
-    return response.json({ notifications: notifications.rows.slice(0, 20).map(notificationPayload), unreadCount: unread.rows[0].total, nextCursor: notifications.rows.length > 20 ? notifications.rows[19].id : null })
+    return response.json({ notifications: notifications.rows.slice(0, 20).map(notificationPayload), unreadCount: unread.rows[0].total, newCount: fresh.rows[0].total, asOf: fresh.rows[0].as_of.toISOString(), nextCursor: notifications.rows.length > 20 ? notifications.rows[19].id : null })
   } catch (error) {
     return next(error)
   }
 })
 
-app.post('/api/notifications/:notificationId/read', requireSession, async (request, response, next) => {
+app.post('/api/notifications/seen', requireSession, async (request, response, next) => {
+  try {
+    const until = request.body?.until ?? null
+    const invalid = () => response.status(400).json({ message: 'La fecha de notificaciones vistas no es válida.' })
+    // Solo ISO completo (fecha y hora): "2026" u otros formatos sueltos se rechazan.
+    const parsed = until === null ? null : typeof until === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(until) ? new Date(until) : undefined
+    if (parsed === undefined || (parsed && Number.isNaN(parsed.getTime()))) return invalid()
+    const result = await pool.query(
+      `UPDATE titulacion.usuarios
+       SET notificaciones_vistas_en = GREATEST(COALESCE(notificaciones_vistas_en, '-infinity'), date_trunc('milliseconds', LEAST(COALESCE($2::timestamptz, now()), now())))
+       WHERE id = $1 RETURNING notificaciones_vistas_en`,
+      [request.session.usuario_id, parsed ? parsed.toISOString() : null],
+    )
+    return response.json({ seenAt: result.rows[0]?.notificaciones_vistas_en ?? null })
+  } catch (error) {
+    if (error?.code === '22008' || error?.code === '22007') return response.status(400).json({ message: 'La fecha de notificaciones vistas no es válida.' })
+    return next(error)
+  }
+})
+
+app.post('/api/notifications/:notificationId/read',requireSession, async (request, response, next) => {
   try {
     const notificationId = request.params.notificationId
     if (!isUuid(notificationId)) return response.status(400).json({ message: 'La notificación no es válida.' })

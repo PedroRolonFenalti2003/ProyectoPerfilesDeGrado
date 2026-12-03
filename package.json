@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build",
     "qa": "node server/qa.mjs",
     "qa:flow": "node server/qa-fullflow.mjs",
+    "qa:notifications-seen": "node server/qa-notifications-seen.mjs",
     "qa:admin": "node server/qa-admin-dashboard.mjs",
     "qa:admin-operations": "node server/qa-admin-operations.mjs",
     "qa:defenses": "node server/qa-defense-scheduling.mjs",

@@ -272,7 +272,7 @@ type AdminProjectDetail = {
   cancellation: { reason: string; detail: string; cancelledAt: string } | null
 }
 type SessionResponse = { user: User }
-type NotificationsResponse = { notifications: AppNotification[]; unreadCount: number; nextCursor: string | null }
+type NotificationsResponse = { notifications: AppNotification[]; unreadCount: number; newCount: number; nextCursor: string | null; asOf: string }
 
 type Option = { id: string; codigo: string; nombre: string }
 type Tutor = { id: string; name: string }
@@ -498,7 +498,7 @@ function NotificationHistory({ onClose, onOpen, onMarkRead }: { onClose: () => v
   </Modal>
 }
 
-function SessionActions({ user, notifications, unreadCount, isSwitching, onRoleChange, onNotificationClick, onMarkRead }: { user: User; notifications: AppNotification[]; unreadCount: number; isSwitching: boolean; onRoleChange: (role: RoleCode) => Promise<void>; onNotificationClick: (notification: AppNotification) => Promise<void>; onMarkRead: (id: string) => Promise<void> }) {
+function SessionActions({ user, notifications, unreadCount, newCount, onOpen, isSwitching, onRoleChange, onNotificationClick, onMarkRead }: { user: User; notifications: AppNotification[]; unreadCount: number; newCount: number; onOpen: () => void; isSwitching: boolean; onRoleChange: (role: RoleCode) => Promise<void>; onNotificationClick: (notification: AppNotification) => Promise<void>; onMarkRead: (id: string) => Promise<void> }) {
   const [isNotificationOpen, setIsNotificationOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const notificationMenuRef = useRef<HTMLDivElement>(null)
@@ -522,7 +522,7 @@ function SessionActions({ user, notifications, unreadCount, isSwitching, onRoleC
 
   return <div className="session-info">
     <div className={isNotificationOpen ? 'notification-menu is-open' : 'notification-menu'} ref={notificationMenuRef}>
-      <button aria-expanded={isNotificationOpen} aria-haspopup="menu" aria-label="Ver notificaciones" className="notification-bell" onClick={() => setIsNotificationOpen((open) => !open)} type="button"><Icon name="bell" />{unreadCount > 0 && <b key={unreadCount}>{unreadCount > 9 ? '9+' : unreadCount}</b>}</button>
+      <button aria-expanded={isNotificationOpen} aria-haspopup="menu" aria-label="Ver notificaciones" className="notification-bell" onClick={() => { if (!isNotificationOpen) onOpen(); setIsNotificationOpen((open) => !open) }} type="button"><Icon name="bell" />{newCount > 0 && <b key={newCount}>{newCount > 9 ? '9+' : newCount}</b>}</button>
       <div aria-label="Notificaciones" className="notification-popover">
         <div><strong>Notificaciones</strong><span>{unreadCount > 0 ? `${unreadCount} sin leer` : 'Todo al día'}</span></div>
         {notifications.length === 0 ? <p className="notification-empty">No tienes notificaciones.</p> : notifications.slice(0, 6).map((notification) => <button className={notification.readAt ? 'notification-popover-item' : 'notification-popover-item is-unread'} key={notification.id} onClick={() => { setIsNotificationOpen(false); void onNotificationClick(notification) }} type="button"><span className={`notification-role-badge role-${notification.role.toLowerCase()}`}>{roleLabel(notification.role)}</span><strong>{notification.title}</strong><small>{notification.message}</small></button>)}
@@ -3051,10 +3051,13 @@ function App() {
   const [data, setData] = useState<Bootstrap | TutorDashboard | ReviewerDashboard | AdminDashboard | SecretaryDashboard | null>(null)
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
+  const [newCount, setNewCount] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [connectionError, setConnectionError] = useState('')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const portalVersion = useRef(0)
+  const lastAsOf = useRef<string | null>(null)
+  const lastSeenPostAt = useRef(0)
   const [isSwitchingRole, setIsSwitchingRole] = useState(false)
   const [isPasswordResetFlow, setIsPasswordResetFlow] = useState(() => new URLSearchParams(window.location.search).has('resetToken'))
   const [view, setView] = useState<'home' | 'project' | 'documents'>('home')
@@ -3091,7 +3094,7 @@ function App() {
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
-      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount); setNewCount(notificationData.newCount); lastAsOf.current = notificationData.asOf
       return
     }
     if (session.user.role === 'SECRETARIA') {
@@ -3099,7 +3102,7 @@ function App() {
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
-      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount); setNewCount(notificationData.newCount); lastAsOf.current = notificationData.asOf
       return
     }
     if (session.user.role === 'TUTOR') {
@@ -3107,7 +3110,7 @@ function App() {
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
-      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount); setNewCount(notificationData.newCount); lastAsOf.current = notificationData.asOf
       return
     }
     if (session.user.role === 'REVISOR' || session.user.role === 'DAAP') {
@@ -3115,20 +3118,20 @@ function App() {
       if (version !== portalVersion.current) return
       setConnectionError('')
       setData(dashboard)
-      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+      updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount); setNewCount(notificationData.newCount); lastAsOf.current = notificationData.asOf
       return
     }
     const [bootstrap, notificationData] = await Promise.all([api<Bootstrap>('/api/student/bootstrap'), notificationsRequest])
     if (version !== portalVersion.current) return
     setConnectionError('')
     setData(bootstrap)
-    updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount)
+    updateNotifications(notificationData.notifications); setUnreadCount(notificationData.unreadCount); setNewCount(notificationData.newCount); lastAsOf.current = notificationData.asOf
   }
 
   function portalError(error: unknown) {
     if (error instanceof ApiError && error.status === 401) {
       portalVersion.current += 1
-      setData(null); setNotifications([]); setPushNotice(null); setConnectionError('')
+      setData(null); setNotifications([]); setUnreadCount(0); setNewCount(0); setPushNotice(null); setConnectionError('')
       knownNotificationIds.current.clear(); notificationFeedReady.current = false
     } else if (error instanceof ApiError && error.status >= 400 && error.status < 500) setConnectionError(error.message)
     else setConnectionError('No pudimos conectar con el sistema. Tu sesión no se ha cerrado. Reintenta cuando tengas conexión.')
@@ -3146,7 +3149,13 @@ function App() {
     let cancelled = false
     const refreshNotifications = () => {
       if (document.visibilityState !== 'visible') return
-      void api<NotificationsResponse>('/api/notifications').then((result) => { if (cancelled) return; setConnectionError(''); updateNotifications(result.notifications); setUnreadCount(result.unreadCount) }).catch(portalError)
+      const startedAt = Date.now(); const version = portalVersion.current
+      void api<NotificationsResponse>('/api/notifications').then((result) => {
+        if (cancelled || version !== portalVersion.current) return
+        setConnectionError(''); lastAsOf.current = result.asOf; updateNotifications(result.notifications); setUnreadCount(result.unreadCount)
+        // Un "visto" posterior al inicio del fetch deja la respuesta desactualizada para newCount.
+        if (lastSeenPostAt.current <= startedAt) setNewCount(result.newCount); lastAsOf.current = result.asOf
+      }).catch(portalError)
     }
     const timer = window.setInterval(refreshNotifications, 30000)
     document.addEventListener('visibilitychange', refreshNotifications)
@@ -3188,7 +3197,7 @@ function App() {
         localStorage.removeItem(`stit:local-alerts:${userId}`)
       }
       portalVersion.current += 1
-      setData(null); setNotifications([]); knownNotificationIds.current.clear()
+      setData(null); setNotifications([]); setUnreadCount(0); setNewCount(0); knownNotificationIds.current.clear()
       notificationFeedReady.current = false
       setNavigationTarget(null); setPushNotice(null); setPendingPushNotification(null); setView('home')
       const url = new URL(window.location.href); url.searchParams.delete('notification'); window.history.replaceState({}, '', url)
@@ -3242,14 +3251,20 @@ function App() {
     }).catch(portalError)
   }, [data, pendingPushNotification])
 
+  function markNotificationsSeen() {
+    setNewCount(0); lastSeenPostAt.current = Date.now()
+    // Si falla no se muestra error: el poll de 30 s restaura el valor del servidor.
+    void api('/api/notifications/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ until: notifications[0]?.createdAt ?? lastAsOf.current }) }).catch(() => undefined)
+  }
+
   async function markNotificationRead(id: string) {
     await api(`/api/notifications/${id}/read`, { method: 'POST' })
     const result = await api<NotificationsResponse>('/api/notifications')
-    updateNotifications(result.notifications); setUnreadCount(result.unreadCount)
+    updateNotifications(result.notifications); setUnreadCount(result.unreadCount); setNewCount(result.newCount); lastAsOf.current = result.asOf
   }
 
   function sessionActions(user: User) {
-    return <SessionActions onMarkRead={markNotificationRead} isSwitching={isSwitchingRole} notifications={notifications} unreadCount={unreadCount} onNotificationClick={handleNotificationClick} onRoleChange={(role) => handleRoleChange(role).catch(portalError)} user={user} />
+    return <SessionActions onMarkRead={markNotificationRead} isSwitching={isSwitchingRole} notifications={notifications} unreadCount={unreadCount} newCount={newCount} onOpen={markNotificationsSeen} onNotificationClick={handleNotificationClick} onRoleChange={(role) => handleRoleChange(role).catch(portalError)} user={user} />
   }
 
   let content: ReactNode

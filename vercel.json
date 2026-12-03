@@ -1,7 +1,7 @@
 {
   "framework": "vite",
   "functions": {
-    "api/[...path].js": { "includeFiles": "database/{20261023_pwa_sessions,20261027_retirar_rol_director_carrera,20261128_daap,20261128_adjuntos_revision,20261128_secretaria}.sql", "maxDuration": 60 }
+    "api/[...path].js": { "includeFiles": "database/{20261023_pwa_sessions,20261027_retirar_rol_director_carrera,20261128_daap,20261128_adjuntos_revision,20261128_secretaria,20261203_notificaciones_vistas}.sql", "maxDuration": 60 }
   },
   "headers": [
     {
