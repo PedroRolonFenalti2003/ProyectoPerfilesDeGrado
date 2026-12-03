@@ -125,6 +125,47 @@ npm run qa:multirole-demo   # Verificación de esa carga demo
 
 Los QA que consultan la API local requieren que `npm run dev:api` esté activo. `qa:pwa:flow` inicia una API aislada; `qa:pwa:worker` no necesita API. Los scripts que crean cuentas, proyectos y documentos temporales los eliminan al terminar; `qa:flow` usa la cuenta indicada por las variables QA y mantiene esa cuenta.
 
+## Docker
+
+Levanta la API, la web y una PostgreSQL local propia (esquema completo, catálogos y cuentas demo). No usa Neon. La API y la base no dependen de internet; la interfaz pide la fuente de Google Fonts y, sin conexión, usa la fuente de respaldo.
+
+1. Requisitos (Compose v2.24 o posterior):
+   - Windows: WSL2 y Docker Desktop con el backend WSL2.
+   - macOS: Docker Desktop.
+   - Linux: Docker Engine y el plugin `docker compose`.
+2. `docker compose up --build` y abrir `http://localhost:3001`.
+3. Cuentas demo (contraseña `DemoUnivalle!2026`):
+
+| Rol | Correo |
+|---|---|
+| ADMINISTRADOR | `admin.demo@univalle.edu` |
+| TUTOR | `tutor.demo@univalle.edu` |
+| REVISOR | `revisor.demo@univalle.edu` |
+| DAAP | `daap.demo@univalle.edu` |
+| SECRETARIA | `secretaria.demo@univalle.edu` |
+| ESTUDIANTE | `estudiante.demo@est.univalle.edu` |
+
+4. Reiniciar desde cero (borra la base local): `docker compose down -v`. Los documentos subidos (`uploads/`) y el correo capturado viven en volúmenes propios y sobreviven a `up --build`; `down -v` también los borra.
+5. El correo va en modo captura, nunca se envía. Ver los correos: `docker compose exec app cat .qa-mail/outbox.jsonl`.
+6. QA contra Docker. Define siempre las variables en el shell: sin ellas `.env` apunta a la base real.
+   Ejecuta antes `npm ci` en la raíz.
+   ```bash
+   DATABASE_URL=postgresql://stit:stit@127.0.0.1:5433/stit API_URL=http://127.0.0.1:3001 npm run qa:secretary
+   ```
+   ```powershell
+   $env:DATABASE_URL = "postgresql://stit:stit@127.0.0.1:5433/stit"; $env:API_URL = "http://127.0.0.1:3001"; npm run qa:secretary
+   ```
+7. Regenerar `database/schema/00_schema.sql` (es una foto de la base de origen; una migración nueva en `database/` debe reflejarse ahí, o agregarse como `03_*.sql`):
+   ```bash
+   pg_dump --schema-only --no-owner --no-privileges -n titulacion --file database/schema/00_schema.sql "$DATABASE_URL"
+   ```
+   ```powershell
+   & "C:\Program Files\PostgreSQL\18\bin\pg_dump.exe" --schema-only --no-owner --no-privileges -n titulacion --file database/schema/00_schema.sql $env:DATABASE_URL
+   ```
+   (Usa `--file`, no `>`: la redirección de PowerShell 5.1 escribe UTF-16.) Quitar del resultado las líneas `\restrict` y `\unrestrict` y las líneas `ALTER ... SET (pg_attver=...)` (propias de Neon).
+
+El esquema solo se carga con el volumen vacío (`/docker-entrypoint-initdb.d`). El contenedor de la app escucha en `API_HOST=0.0.0.0` y sirve `dist/` mediante `STATIC_DIR`; sin esas variables (`npm run dev`, Vercel) nada cambia.
+
 ## Despliegue
 
 Vercel usa `vercel.json` para enrutar `/api`, publicar la SPA y ejecutar el recordatorio de revisiones diario. Configura las variables de entorno de producción en el proyecto de Vercel, especialmente `DATABASE_URL`, `CRON_SECRET`, SMTP y VAPID. El cron se autentica mediante `Authorization: Bearer CRON_SECRET`.

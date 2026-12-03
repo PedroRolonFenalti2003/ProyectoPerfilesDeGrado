@@ -1,0 +1,47 @@
+# Sin ${...}: el .env del proyecto apunta a Neon y compose lo leería para interpolar.
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: stit
+      POSTGRES_USER: stit
+      POSTGRES_PASSWORD: stit
+    volumes:
+      # PG 18 usa /var/lib/postgresql (PGDATA va en una subcarpeta versionada).
+      - pgdata:/var/lib/postgresql
+      - ./database/schema:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stit -d stit"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: .
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env.docker
+        required: false
+    environment:
+      DATABASE_URL: postgresql://stit:stit@db:5432/stit
+      API_HOST: 0.0.0.0
+      PORT: "3001"
+      STATIC_DIR: dist
+      APP_BASE_URL: http://localhost:3001
+      MAIL_TRANSPORT: capture
+      MAIL_CAPTURE_FILE: .qa-mail/outbox.jsonl
+      RUN_DOCUMENT_REMINDERS_LOCALLY: "true"
+    volumes:
+      - uploads:/app/uploads
+      - qamail:/app/.qa-mail
+    ports:
+      - "127.0.0.1:3001:3001"
+
+volumes:
+  pgdata: {}
+  uploads: {}
+  qamail: {}

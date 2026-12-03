@@ -7962,6 +7962,21 @@ app.post('/api/projects', requireStudent, upload.fields([{ name: 'profile', maxC
   }
 })
 
+// Docker: sirve el build de Vite desde Express. Sin STATIC_DIR (dev y Vercel) no se registra nada.
+if (process.env.STATIC_DIR) {
+  const staticDir = path.resolve(process.env.STATIC_DIR)
+  const noCache = (response) => response.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+  app.use((request, response, next) => {
+    if (['/', '/index.html', '/sw.js'].includes(request.path)) noCache(response)
+    next()
+  })
+  app.use(express.static(staticDir))
+  app.get(/^\/(?!api(\/|$)).*/, (_request, response) => {
+    noCache(response)
+    response.sendFile(path.join(staticDir, 'index.html'))
+  })
+}
+
 app.use((error, _request, response, _next) => {
   if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE' && error.field === 'attachment') {
     return response.status(422).json({ code: 'ATTACHMENT_TOO_LARGE', message: 'El adjunto no puede superar los 4 MB.' })
@@ -7985,8 +8000,9 @@ app.use((error, _request, response, _next) => {
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (!process.env.VERCEL && isMainModule) {
   void initializeServerless().then(() => {
-    app.listen(port, '127.0.0.1', () => {
-      console.log(`API de Seguimiento de Titulación disponible en http://127.0.0.1:${port}`)
+    const host = process.env.API_HOST || '127.0.0.1'
+    app.listen(port, host, () => {
+      console.log(`API de Seguimiento de Titulación disponible en http://${host}:${port}`)
     })
     void runPendingReviewReminders().catch((error) => console.error('No fue posible enviar los recordatorios de revisión:', error))
     if (runDocumentRemindersLocally) void runMissingDefenseDocumentReminders().catch((error) => console.error('No fue posible enviar los recordatorios de documento:', error))
