@@ -190,6 +190,19 @@ try {
   assert.deepEqual(docOf('PERFIL_PROYECTO').observations, [], 'pending-only-latest: perfil aprobado sin pendientes')
   assert.equal(docOf('DOCUMENTO_PRIVADO').observations.length, 1, 'pending-only-latest: privado con 1 observación')
   assert.equal(docOf('DOCUMENTO_PRIVADO').observations[0].detail, 'Falta el marco legal.', 'pending-only-latest: solo la del DAAP')
+  // last-round-reviews
+  const privateReviews = docOf('DOCUMENTO_PRIVADO').lastRoundReviews
+  assert.equal(privateReviews.length, 1, 'last-round-reviews: privado con 1 evaluador')
+  assert.ok(privateReviews[0].role === 'DAAP' && privateReviews[0].decision !== 'PENDIENTE', 'last-round-reviews: DAAP con dictamen')
+  assert.ok(privateReviews[0].observations.some((item) => item.detail === 'Falta el marco legal.'), 'last-round-reviews: observación del DAAP')
+  assert.ok(docOf('PERFIL_PROYECTO').lastRoundReviews.length >= 1, 'last-round-reviews: perfil con al menos 1 tarjeta')
+  assert.ok(docOf('PERFIL_PROYECTO').lastRoundReviews.every((item) => item.decision === 'APROBADO'), 'last-round-reviews: perfil todo aprobado')
+  assert.ok(!JSON.stringify(documents).includes('contenido_archivo'), 'last-round-reviews: sin contenido_archivo')
+  for (const review of documents.flatMap((item) => item.lastRoundReviews)) {
+    if (!review.attachment) continue
+    assert.ok(review.attachment.downloadUrl.endsWith('/download'), 'last-round-reviews: downloadUrl')
+    await expect(await get(review.attachment.downloadUrl, A.student.cookie), 200, 'last-round-reviews: descarga del estudiante')
+  }
   // rejection-reasons
   const bootstrap = await (await expect(await get('/api/student/bootstrap', A.student.cookie), 200, 'rejection-reasons')).json()
   assert.equal(bootstrap.rejectionReasons.length, 1, 'rejection-reasons: 1 entrada')
@@ -206,6 +219,9 @@ try {
     { type: 'REVISOR_2' },
   ] })
   const openFor = async (cookie, label) => (await (await expect(await get(`/api/projects/${B.projectId}/history`, cookie), 200, label)).json()).documents[0].versions[0]
+  // last-round-reviews: ronda abierta sin cerrada previa
+  const openDocs = (await (await expect(await get('/api/documents', B.student.cookie), 200, 'last-round-reviews (B)')).json()).documents
+  assert.deepEqual(openDocs.find((item) => item.type === 'PERFIL_PROYECTO').lastRoundReviews, [], 'last-round-reviews: ronda abierta no aporta datos')
   // student-open-round-hidden
   const hidden = await openFor(B.student.cookie, 'student-open-round-hidden')
   assert.equal(hidden.status, 'PENDIENTE', 'student-open-round-hidden: versión PENDIENTE')

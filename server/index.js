@@ -7193,7 +7193,7 @@ function documentSuperseded(document) {
 app.get('/api/documents', requireStudent, async (request, response, next) => {
   try {
     const { session } = request
-    const [documents, versions, observations] = await Promise.all([
+    const [documents, versions, observations, lastRoundReviews] = await Promise.all([
       pool.query(
         `SELECT d.id, d.proyecto_id, d.nombre, d.tipo_documento, d.creado_en,
                 p.codigo_seguimiento, f.codigo AS fase_codigo, f.nombre AS fase_nombre, pf.codigo AS proyecto_fase_codigo,
@@ -7267,7 +7267,54 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
          ORDER BY d.id, rr.numero_ronda DESC, assignment.tipo, o.numero`,
         [session.estudiante_id],
       ),
+      // Dictamen, comentario y adjunto por evaluador de la última ronda cerrada (nunca contenido_archivo).
+      pool.query(
+        `SELECT d.id AS documento_id, d.proyecto_id, r.id AS review_id, r.decision, r.comentario_general,
+                assignment.tipo::text AS role,
+                trim(concat(reviewer.nombres, ' ', reviewer.apellidos)) AS reviewer,
+                (SELECT COALESCE(json_agg(json_build_object('number', o.numero, 'detail', o.detalle, 'status', o.estado,
+                          'responseVersion', rv.numero_version) ORDER BY o.numero), '[]'::json)
+                 FROM titulacion.observaciones o
+                 LEFT JOIN titulacion.versiones_documento rv ON rv.id = o.version_documento_respuesta_id
+                 WHERE o.revision_id = r.id) AS observations,
+                att.id AS attachment_id, att.nombre_archivo AS attachment_name, att.tamano_bytes AS attachment_size
+         FROM titulacion.documentos d
+         JOIN titulacion.proyecto_estudiantes pe ON pe.proyecto_id = d.proyecto_id AND pe.estudiante_id = $1 AND pe.activo
+         JOIN titulacion.rondas_revision rr ON rr.id = (
+           SELECT latest.id FROM titulacion.rondas_revision latest
+           JOIN titulacion.versiones_documento latest_version ON latest_version.id = latest.version_documento_id
+           WHERE latest_version.documento_id = d.id AND latest.cerrada_en IS NOT NULL
+           ORDER BY latest.cerrada_en DESC, latest.numero_ronda DESC LIMIT 1
+         )
+         JOIN titulacion.revisiones r ON r.ronda_revision_id = rr.id AND r.decision::text <> 'PENDIENTE'
+         JOIN titulacion.asignaciones_proyecto assignment ON assignment.id = r.asignacion_proyecto_id
+         JOIN titulacion.docentes teacher ON teacher.id = assignment.docente_id
+         JOIN titulacion.usuarios reviewer ON reviewer.id = teacher.usuario_id
+         LEFT JOIN titulacion.adjuntos_revision att ON att.revision_id = r.id
+         WHERE d.activo
+         ORDER BY d.id, CASE assignment.tipo::text WHEN 'TUTOR' THEN 1 WHEN 'REVISOR_1' THEN 2 WHEN 'REVISOR_2' THEN 3 ELSE 4 END`,
+        [session.estudiante_id],
+      ),
     ])
+
+    const reviewsByDocument = new Map()
+    for (const review of lastRoundReviews.rows) {
+      const current = reviewsByDocument.get(review.documento_id) ?? []
+      current.push({
+        id: review.review_id,
+        role: review.role,
+        reviewer: review.reviewer,
+        decision: review.decision,
+        generalComment: review.comentario_general,
+        observations: review.observations,
+        attachment: review.attachment_id ? {
+          filename: review.attachment_name,
+          size: review.attachment_size,
+          downloadUrl: `/api/projects/${review.proyecto_id}/review-attachments/${review.attachment_id}/download`,
+        } : null,
+      })
+      reviewsByDocument.set(review.documento_id, current)
+    }
 
     const versionsByDocument = new Map()
     for (const version of versions.rows) {
@@ -7326,6 +7373,7 @@ app.get('/api/documents', requireStudent, async (request, response, next) => {
         }) : null,
         versions: versionsByDocument.get(document.id) ?? [],
         observations: observationsByDocument.get(document.id) ?? [],
+        lastRoundReviews: reviewsByDocument.get(document.id) ?? [],
       })),
     })
   } catch (error) {
