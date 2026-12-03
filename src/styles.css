@@ -257,6 +257,16 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 .defense-schedule-status span { color: #736569; font-size: 11px; line-height: 1.45; }
 .defense-schedule-status .is-pending strong { color: #8b6017; }
 .defense-schedule-status .is-scheduled strong { color: #29643d; }
+.defenses-card { background: #fff; border: 1px solid #e8e1e2; border-radius: 8px; display: grid; gap: 10px; margin-top: 18px; padding: 13px; }
+.defenses-card h3 { color: #4c3f43; font-size: 13px; margin: 0; }
+.defenses-card article { border: 1px solid #e8e1e2; border-radius: 8px; display: grid; gap: 8px; padding: 11px; }
+.defenses-card article.is-pending { background: #fff8e9; border-color: #ead7aa; }
+.defenses-card article.is-scheduled { background: #eef8f0; border-color: #cce5d2; }
+.defenses-card strong { color: #4c3f43; font-size: 12px; }
+.defenses-card dl { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+.defenses-card dl > div { min-width: 0; }
+.defenses-card dt { color: #896d77; font-size: 9px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.defenses-card dd { color: #736569; font-size: 11px; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
 .project-rejection-reasons { background: #fff7f7; border: 1px solid #f0d2d4; border-radius: 8px; display: grid; gap: 15px; margin-top: 22px; padding: 18px; }
 .project-rejection-reasons > div:first-child { display: grid; gap: 4px; }
 .project-rejection-reasons > div:first-child p { color: #ad333a; font-size: 10px; font-weight: 800; letter-spacing: .08em; margin: 0; }
@@ -891,7 +901,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
   .student-message { padding-left: 18px; padding-right: 18px; }
   .project-summary-grid { grid-template-columns: 1fr 1fr; }
   .project-phase-timeline { padding: 18px; }
-  .defense-schedule-status { grid-template-columns: 1fr; }
+  .defense-schedule-status, .defenses-card dl { grid-template-columns: 1fr; }
   .document-project-tag { width: 100%; }
   .document-latest { align-items: flex-start; flex-direction: column; gap: 10px; }
   .document-actions { align-items: flex-start; flex-direction: column; }

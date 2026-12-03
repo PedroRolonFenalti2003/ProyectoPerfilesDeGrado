@@ -888,12 +888,22 @@ function DefenseScheduleStatus({ defenses, forStudent = false }: { defenses: Def
   const items = [
     { key: 'private', label: 'Defensa privada', schedule: defenses.private },
     { key: 'public', label: 'Defensa pública', schedule: defenses.public },
-  ].filter((item) => item.schedule.available)
+  ].filter((item) => item.schedule.available && !item.schedule.scheduledAt)
   if (items.length === 0) return null
   return <section className="defense-schedule-status" aria-label="Programación de defensas">{items.map((item) => <article className={item.schedule.scheduledAt ? 'is-scheduled' : 'is-pending'} key={item.key}><small>{item.label}</small><strong>{item.schedule.scheduledAt ? formatDate(item.schedule.scheduledAt) : 'Fecha, hora y lugar pendientes'}</strong><span>{item.schedule.scheduledAt ? item.schedule.location : item.schedule.daapStatus === 'OBSERVADO' ? forStudent ? 'Rechazado por el DAAP; sube una versión corregida.' : 'Rechazado por el DAAP; el estudiante debe subir una versión corregida.' : item.schedule.daapStatus === 'PENDIENTE' ? 'Pendiente de aprobación DAAP; la defensa se programará después.' : item.schedule.documentUploaded ? 'Administración debe registrar la convocatoria.' : forStudent ? `Sube tu documento de defensa ${item.key === 'private' ? 'privada' : 'pública'} desde Documentos; después Administración programará la defensa.` : `Primero el estudiante debe subir el documento de defensa ${item.key === 'private' ? 'privada' : 'pública'}.`}</span></article>)}</section>
 }
 
 const timelineToneIcons = { waiting: '⏳', rejected: '✕', ready: '✓' }
+
+function DefensesCard({ defenses }: { defenses: DefenseSchedules }) {
+  const none = 'No asignado'
+  const zone = { timeZone: 'America/La_Paz' } as const
+  return <section className="defenses-card" aria-label="Defensas"><h3>Defensas</h3>{[{ key: 'private', label: 'Defensa privada', schedule: defenses.private }, { key: 'public', label: 'Defensa pública', schedule: defenses.public }].map(({ key, label, schedule }) => {
+    const parsed = schedule.scheduledAt ? new Date(schedule.scheduledAt) : null
+    const at = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null
+    return <article className={at ? 'is-scheduled' : 'is-pending'} key={key}><strong>{label}</strong><dl><div><dt>Fecha</dt><dd>{at ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'medium', ...zone }).format(at) : none}</dd></div><div><dt>Hora</dt><dd>{at ? new Intl.DateTimeFormat('es-BO', { timeStyle: 'short', ...zone }).format(at) : none}</dd></div><div><dt>Lugar</dt><dd>{at && schedule.location ? schedule.location : none}</dd></div></dl></article>
+  })}</section>
+}
 
 function ProjectPhaseTimeline({ phaseCode, statusCode, defenses, inCard = false, tutorInvitationPending = false }: { phaseCode: string | null | undefined; statusCode: string | undefined; defenses: DefenseSchedules; inCard?: boolean; tutorInvitationPending?: boolean }) {
   const { current, tone } = projectTimelineState({ phaseCode, statusCode, defenses, tutorInvitationPending })
@@ -915,8 +925,7 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
     const awaitingScheduling = isPrivateStage && project.defenses.private.daapStatus === 'APROBADO' && !reviewProgress.some((item) => item.type !== 'DAAP')
     // La ronda del tribunal se habilita con la hora de la defensa: antes de ella el formulario está bloqueado.
     defenseGated = Boolean(schedule.scheduledAt) && Date.parse(schedule.scheduledAt as string) > Date.now()
-    status.message = defenseGated ? `Defensa programada para ${formatDate(schedule.scheduledAt as string).replace(/\.$/, '')}. Tras la defensa, el tutor y los revisores enviarán su evaluación.` : !isPrivateStage && !schedule.scheduledAt ? 'Documento subido; Administración programará la defensa pública.' : awaitingScheduling ? 'Aprobado por el DAAP; Administración programará la defensa.' : 'Documento entregado. Está en revisión del tutor y los revisores.'
-    if (schedule.scheduledAt && !defenseGated) status.message += ` Defensa ${isPrivateStage ? 'privada' : 'pública'}: ${formatDate(schedule.scheduledAt)}${schedule.location ? ` · ${schedule.location}` : ''}`
+    status.message = defenseGated ? `Defensa ${isPrivateStage ? 'privada' : 'pública'} programada. Tras la defensa, el tutor y los revisores enviarán su evaluación.` : !isPrivateStage && !schedule.scheduledAt ? 'Documento subido; Administración programará la defensa pública.' : awaitingScheduling ? 'Aprobado por el DAAP; Administración programará la defensa.' : 'Documento entregado. Está en revisión del tutor y los revisores.'
   }
   const pending = defenseGated ? [] : reviewProgress.filter((item) => item.decision === 'PENDIENTE').map((item) => item.type === 'TUTOR' ? 'Revisión del tutor' : item.type === 'DAAP' ? 'Aprobación del DAAP' : item.type === 'REVISOR_1' ? 'Revisión del Revisor 1' : 'Revisión del Revisor 2')
   const defensePending = defensePendingMessage(project.defenses)
@@ -936,6 +945,7 @@ function ExistingProject({ project, message, rejectionReasons, reviewProgress }:
           <div><small>Estado</small><strong className={`project-status-text is-${status.tone}`}>{status.label}</strong></div>
         </div>
         <div className="project-summary-copy"><small>Descripción</small><p>{project.description}</p><small>Objetivo general</small><p>{project.generalObjective}</p></div>
+        <DefensesCard defenses={project.defenses} />
         <DefenseScheduleStatus defenses={project.defenses} forStudent />
         {status.tone === 'rejected' && <section className="project-rejection-reasons"><div><h3>Motivos de rechazo</h3><span>Corrige cada punto desde Documentos antes de adjuntar una nueva versión.</span></div>{rejectionReasons.length === 0 ? <p className="project-rejection-empty">El perfil fue devuelto para correcciones. Revisa la sección Documentos para conocer el detalle.</p> : <div className="rejection-reason-list">{rejectionReasons.map((reason) => <article key={`${reason.reviewer}-${reason.roundNumber}`}><header><strong>{reason.reviewer}</strong><span>Ronda {reason.roundNumber} · V{reason.sourceVersion}</span></header>{reason.comment && <p className="rejection-general-comment">{reason.comment}</p>}{reason.observations.length > 0 && <ol>{reason.observations.map((observation) => <li key={observation.number}><b>{observation.number}</b><span>{observation.detail}</span></li>)}</ol>}</article>)}</div>}</section>}
       </section>
@@ -1335,6 +1345,7 @@ function HomeView({ data, onLogout, onProject, onDocuments, onRefresh, sessionAc
                   <section className="overview-card profile-card"><div className="overview-card-heading"><Icon name="file" /><div><p>Perfil del proyecto</p><h2>{overview.profile?.filename ?? 'Sin archivo'}</h2></div></div>{overview.profile?.version ? <><p className="overview-card-note">Versión {overview.profile.version} · {overview.profile.uploadedAt ? formatDate(overview.profile.uploadedAt) : 'Sin fecha disponible'}</p><a className="document-download" href={`/api/documents/${overview.profile.documentId}/download`}><Icon name="download" />Descargar perfil</a></> : null}</section>
                 </div>
 
+                <DefensesCard defenses={project.defenses} />
                 <DefenseScheduleStatus defenses={project.defenses} forStudent />
 
                 <section className="overview-card objectives-card"><div className="overview-card-heading"><Icon name="clipboard" /><div><h2>Objetivos</h2></div></div><div className="general-objective"><small>Objetivo general</small><p>{project.generalObjective}</p></div>{overview.objectives.length > 0 && <ol className="overview-objectives">{overview.objectives.map((objective) => <li key={objective.number}><span>{objective.number}</span><p>{objective.description}</p></li>)}</ol>}</section>
@@ -1592,6 +1603,7 @@ function TutorPortal({ data, onNotificationClick, onLogout, onRefresh, sessionAc
       <p className="tutor-card-description">{project.description}</p>
       {project.teamReviews.length > 0 && <ReviewProgress reviews={project.teamReviews} />}
       <div className="tutor-project-meta"><span><Icon name="user" />{project.students}</span><span><Icon name="clipboard" />{project.modality}</span><span><Icon name="check" />{project.phase} · {project.status}</span></div>
+      <DefensesCard defenses={project.defenses} />
       <DefenseScheduleStatus defenses={project.defenses} />
       <ProjectPhaseTimeline inCard phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
       <VersionHistory key={`${project.projectId}-${project.teamReviews.map((review) => review.decision).join()}`} lazy projectId={project.projectId} />
@@ -1785,6 +1797,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       <p className="tutor-card-description">{review.description}</p>
       <ReviewProgress reviews={review.teamReviews} />
       <div className="tutor-project-meta"><span><Icon name="user" />{review.students}</span><span><Icon name="clipboard" />{review.modality}</span><span><Icon name="check" />{review.phase} · {review.status}</span></div>
+      <DefensesCard defenses={review.defenses} />
       <DefenseScheduleStatus defenses={review.defenses} />
       <ProjectPhaseTimeline inCard phaseCode={review.phaseCode} statusCode={review.statusCode} defenses={review.defenses} />
       <div className="reviewer-card-info"><div><small>Revisión habilitada</small><strong>{formatDate(review.requestedAt)}</strong></div><div><small>{reviewDocumentLabel(review.profile.type)} asignado</small>{review.assignmentActive ? <a className="document-download reviewer-document-link" href={documentHref(review)}><Icon name="download" />V{review.profile.version} · Descargar</a> : <span>V{review.profile.version}</span>}</div></div>
@@ -1800,6 +1813,7 @@ function ReviewerPortal({ data, onNotificationClick, onLogout, onRefresh, sessio
       <div className="reviewer-card-top"><span className="tutor-code">{project.code}</span><span className="reviewer-decision decision-pendiente">Defensa</span></div>
       <h2>{project.title}</h2>
       <div className="tutor-project-meta"><span><Icon name="user" />{project.students}</span><span><Icon name="check" />{project.phase} · {project.status}</span></div>
+      <DefensesCard defenses={project.defenses} />
       <DefenseScheduleStatus defenses={project.defenses} />
       <ProjectPhaseTimeline inCard phaseCode={project.phaseCode} statusCode={project.statusCode} defenses={project.defenses} />
     </article>
@@ -2012,6 +2026,7 @@ function AdminProjectWorkspace({ projectId, user, onBack, onLogout, onRefresh, s
         <ProjectPhaseTimeline phaseCode={detail.project.phaseCode} statusCode={detail.project.statusCode} defenses={detail.project.defenses} tutorInvitationPending={detail.assignments.some((item) => item.type === 'TUTOR' && !item.active && !item.finishedAt)} />
         {message && <p className="student-message is-visible tutor-message">{message}</p>}
         <section className="admin-project-context"><div><small>Estudiante{detail.students.length === 1 ? '' : 's'}</small><strong>{detail.students.map((item) => item.name).join(', ') || 'Sin estudiante asignado'}</strong><span>{detail.students.map((item) => item.registration).join(', ')}</span></div><div><small>Objetivo general</small><p>{detail.project.generalObjective}</p></div></section>
+        <DefensesCard defenses={detail.project.defenses} />
         <section className="admin-operation-card admin-project-proposal"><div className="admin-operation-heading"><Icon name="file" /><div><h2>Formulario 1</h2></div></div><p>Solo lectura: Administración no puede modificar estos datos.</p><div className="admin-proposal-data"><div><small>Descripción de la propuesta</small><p>{detail.project.description}</p></div></div><div className="admin-profile-downloads"><div><small>Perfil del proyecto</small><strong>{detail.profiles.length > 0 ? `${detail.profiles.length} versión${detail.profiles.length === 1 ? '' : 'es'} registrada${detail.profiles.length === 1 ? '' : 's'}` : 'Sin perfil adjunto'}</strong></div>{detail.profiles.map((profile) => <a className="document-download admin-document-link" href={`/api/admin/documents/${profile.documentId}/download?versionId=${profile.versionId}`} key={profile.versionId}><Icon name="download" />Perfil V{profile.version}</a>)}</div></section>
 
         {!isClosed && <div className="admin-operation-grid">
