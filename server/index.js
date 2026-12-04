@@ -3546,8 +3546,12 @@ app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, asyn
     const roles = normalizedRoles(request.body?.roles)
     const teacherRoles = teacherRoleCodes
 
-    if (!isUuid(userId) || roles.length === 0 || roles.some((role) => ![...teacherRoles, 'ADMINISTRADOR'].includes(role)) || !roles.some((role) => teacherRoles.includes(role))) {
-      return response.status(422).json({ message: 'Selecciona Tutor, Revisor o DAAP, y Administrador solo si también corresponde.' })
+    if (roles.includes('SECRETARIA') && roles.length > 1) {
+      return response.status(422).json({ message: 'El rol Secretaría no puede combinarse con otros roles.' })
+    }
+    const onlySecretary = roles.length === 1 && roles[0] === 'SECRETARIA'
+    if (!isUuid(userId) || roles.length === 0 || (!onlySecretary && (roles.some((role) => ![...teacherRoles, 'ADMINISTRADOR'].includes(role)) || !roles.some((role) => teacherRoles.includes(role))))) {
+      return response.status(422).json({ message: 'Selecciona Tutor, Revisor, DAAP o Secretaría, y Administrador solo si también corresponde.' })
     }
 
     await databaseClient.query('BEGIN')
@@ -3605,7 +3609,7 @@ app.post('/api/admin/pending-teachers/:userId/roles', requireAdministrator, asyn
       type: 'ROLES_DOCENTE_ASIGNADOS',
       title: 'Roles docentes asignados',
       message: 'Administración asignó tus roles. Ya puedes iniciar sesión en el sistema.',
-      link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : '/admin',
+      link: roles.includes('TUTOR') ? '/tutor' : roles.includes('REVISOR') ? '/revisor' : roles.includes('DAAP') ? '/daap' : roles.includes('SECRETARIA') ? '/secretaria' : '/admin',
     })
     await recordAudit(databaseClient, request.session, {
       action: 'ASIGNAR_ROLES_DOCENTE',
